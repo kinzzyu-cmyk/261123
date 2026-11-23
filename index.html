@@ -1,0 +1,184 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta
+      name="description"
+      content="학생이 하루의 마음을 대화와 그림으로 표현하고, 교사가 따뜻하게 살필 수 있는 사회정서학습 공간"
+    />
+    <meta name="theme-color" content="#fff9f0" />
+    <title>마음봄 | 오늘의 마음을 만나는 시간</title>
+  </head>
+  <body>
+    <div id="app">
+      <header class="site-header">
+        <a class="brand" href="./index.html" aria-label="마음봄 홈">
+          <span class="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 48 48" role="img">
+              <path d="M24 39.5c-7.4-4.4-13.8-9.5-13.8-17.1 0-4.8 3.4-8.2 7.7-8.2 2.8 0 5 1.4 6.1 3.4 1.1-2 3.3-3.4 6.1-3.4 4.3 0 7.7 3.4 7.7 8.2 0 7.6-6.4 12.7-13.8 17.1Z" />
+              <path class="brand-leaf" d="M24 16.8c-1-5.1 1.5-8.4 6.2-9.3-.2 4.6-2.2 7.6-6.2 9.3Z" />
+            </svg>
+          </span>
+          <span>마음봄</span>
+        </a>
+        <p class="header-note">나의 마음을 천천히 바라보는 곳</p>
+      </header>
+
+      <main>
+        <section class="hero" aria-labelledby="hero-title">
+          <div class="hero-copy">
+            <p class="eyebrow"><span aria-hidden="true">●</span> 오늘도 마음에 안부를 물어요</p>
+            <h1 id="hero-title">오늘 학교에서<br /><em>어떤 마음</em>을 만났나요?</h1>
+            <p class="hero-description">
+              챗봇 친구와 부담 없이 이야기를 나누고, 오늘의 기분을 그림으로 표현해 보세요.
+              정답은 없어요. 내 마음 그대로면 충분해요.
+            </p>
+
+            <section class="auth-card" aria-labelledby="auth-card-title">
+              <div id="signed-out-view" class="signed-out-view">
+                <div class="auth-copy">
+                  <span class="auth-lock" aria-hidden="true">
+                    <svg viewBox="0 0 24 24"><path d="M6 10V8a6 6 0 0 1 12 0v2"/><path d="M4 10h16v11H4V10Z"/><circle cx="12" cy="15.5" r="1.5"/></svg>
+                  </span>
+                  <span>
+                    <strong id="auth-card-title">로그인하고 오늘의 마음을 기록해요</strong>
+                    <small>학생 활동과 교사 대시보드는 로그인 후 이용할 수 있어요.</small>
+                  </span>
+                </div>
+                <button id="google-login-button" class="google-login-button" type="button">
+                  <svg class="google-logo" viewBox="0 0 24 24" aria-hidden="true">
+                    <path fill="#4285F4" d="M21.6 12.23c0-.71-.06-1.4-.18-2.07H12v3.92h5.38a4.6 4.6 0 0 1-2 3.02v2.55h3.24c1.9-1.75 2.98-4.33 2.98-7.42Z"/>
+                    <path fill="#34A853" d="M12 22c2.7 0 4.97-.9 6.62-2.35l-3.24-2.55c-.9.6-2.05.96-3.38.96-2.61 0-4.82-1.76-5.61-4.13H3.04v2.63A10 10 0 0 0 12 22Z"/>
+                    <path fill="#FBBC05" d="M6.39 13.93A6.02 6.02 0 0 1 6.07 12c0-.67.12-1.32.32-1.93V7.44H3.04A10 10 0 0 0 2 12c0 1.64.39 3.2 1.04 4.56l3.35-2.63Z"/>
+                    <path fill="#EA4335" d="M12 5.94c1.47 0 2.79.5 3.82 1.49l2.87-2.87A9.64 9.64 0 0 0 12 2a10 10 0 0 0-8.96 5.44l3.35 2.63C7.18 7.7 9.39 5.94 12 5.94Z"/>
+                  </svg>
+                  <span>Google 계정으로 로그인</span>
+                </button>
+              </div>
+
+              <div id="signed-in-view" class="signed-in-view" hidden>
+                <div class="user-profile">
+                  <span class="user-avatar">
+                    <img id="user-photo" referrerpolicy="no-referrer" alt="" hidden />
+                    <b id="user-initial" aria-hidden="true">마</b>
+                  </span>
+                  <span class="user-details">
+                    <strong id="user-name">마음봄 사용자님, 반가워요!</strong>
+                    <small id="user-email"></small>
+                  </span>
+                </div>
+                <button id="logout-button" class="logout-button" type="button">로그아웃</button>
+              </div>
+
+              <p id="auth-status" class="auth-status" role="status" aria-live="polite"></p>
+            </section>
+
+            <div id="role-actions" class="role-actions" aria-label="사용자 유형 선택" hidden>
+              <a class="role-button role-button--student" href="./student.html">
+                <span class="role-icon" aria-hidden="true">
+                  <svg viewBox="0 0 32 32"><path d="M16 3.5 3.5 10 16 16.5 28.5 10 16 3.5Z"/><path d="M8 13.2v7.2c3.8 3.6 12.2 3.6 16 0v-7.2"/><path d="M28.5 10v8"/></svg>
+                </span>
+                <span class="role-text"><strong>학생으로 시작하기</strong><small>오늘의 마음 이야기하기</small></span>
+                <span class="button-chevron" aria-hidden="true">›</span>
+              </a>
+
+              <a id="teacher-monitor-link" class="role-button role-button--teacher" href="./teacherMonitor.html" hidden>
+                <span class="role-icon" aria-hidden="true">
+                  <svg viewBox="0 0 32 32"><circle cx="16" cy="11" r="6"/><path d="M5.5 28c.7-6.1 4.5-9.2 10.5-9.2s9.8 3.1 10.5 9.2"/><path d="m23.2 8.5 1.8 1.8 3.5-4"/></svg>
+                </span>
+                <span class="role-text"><strong>교사 대시보드</strong><small>학생들의 마음 살펴보기</small></span>
+                <span class="button-chevron" aria-hidden="true">›</span>
+              </a>
+            </div>
+          </div>
+
+          <div class="hero-visual" aria-label="학생이 편안하게 자신의 마음을 표현하는 모습">
+            <span class="doodle doodle--spark" aria-hidden="true">✦</span>
+            <span class="doodle doodle--heart" aria-hidden="true">♡</span>
+            <div class="message-card message-card--question">
+              <span aria-hidden="true">☀</span>
+              오늘 하루는 어땠어?
+            </div>
+            <div class="illustration" aria-hidden="true">
+              <div class="sun"></div>
+              <div class="cloud cloud--one"></div>
+              <div class="cloud cloud--two"></div>
+              <div class="ground"></div>
+              <div class="plant plant--one"><i></i><b></b></div>
+              <div class="plant plant--two"><i></i><b></b></div>
+              <div class="student-character">
+                <span class="hair"></span><span class="face"></span><span class="body"></span>
+                <span class="arm"></span><span class="book"></span>
+              </div>
+              <div class="chatbot-character">
+                <span class="antenna"></span><span class="bot-head"><i></i><b></b></span><span class="bot-body"></span>
+              </div>
+            </div>
+            <div class="message-card message-card--answer">
+              <span class="answer-avatar" aria-hidden="true">☺</span>
+              친구와 웃어서 즐거웠어요!
+            </div>
+          </div>
+        </section>
+
+        <section class="journey" aria-labelledby="journey-title">
+          <div class="section-heading">
+            <p class="eyebrow"><span aria-hidden="true">●</span> 마음봄에서 보내는 시간</p>
+            <h2 id="journey-title">세 걸음으로 만나는 오늘의 나</h2>
+            <p>서두르지 않아도 괜찮아요. 마음봄이 곁에서 함께할게요.</p>
+          </div>
+
+          <ol class="journey-list">
+            <li>
+              <span class="step-number">01</span>
+              <span class="step-icon step-icon--chat" aria-hidden="true">
+                <svg viewBox="0 0 48 48"><path d="M8 10h32v23H22l-9 7v-7H8V10Z"/><circle cx="17" cy="21.5" r="2"/><circle cx="24" cy="21.5" r="2"/><circle cx="31" cy="21.5" r="2"/></svg>
+              </span>
+              <h3>이야기 나누기</h3>
+              <p>챗봇 친구와 오늘 학교생활에 대해 짧고 편안하게 대화해요.</p>
+            </li>
+            <li>
+              <span class="step-number">02</span>
+              <span class="step-icon step-icon--draw" aria-hidden="true">
+                <svg viewBox="0 0 48 48"><path d="M10 36.5 12.5 25 31 6.5l10.5 10.4L23 35.5 10 36.5Z"/><path d="m27.5 10 10.4 10.4M12.5 25 23 35.5"/></svg>
+              </span>
+              <h3>마음 그려보기</h3>
+              <p>말로 다 표현하지 못한 마음을 색과 모양으로 자유롭게 그려요.</p>
+            </li>
+            <li>
+              <span class="step-number">03</span>
+              <span class="step-icon step-icon--grow" aria-hidden="true">
+                <svg viewBox="0 0 48 48"><path d="M24 41V20"/><path d="M24 28C15 27.5 10.5 22 10 14c8.4.4 13.5 5.1 14 14Z"/><path d="M24 21c.5-7.8 5.3-12.2 13.5-12.7-.3 7.7-4.8 12.3-13.5 12.7Z"/><path d="M14 41h20"/></svg>
+              </span>
+              <h3>마음 돌보기</h3>
+              <p>선생님은 학생의 기록을 살피며 필요한 순간에 따뜻하게 도와줘요.</p>
+            </li>
+          </ol>
+        </section>
+
+        <section class="privacy-note" aria-labelledby="privacy-title">
+          <div class="privacy-icon" aria-hidden="true">
+            <svg viewBox="0 0 32 32"><path d="M7 14h18v14H7V14Z"/><path d="M11 14V9a5 5 0 0 1 10 0v5"/><circle cx="16" cy="21" r="2"/></svg>
+          </div>
+          <div>
+            <h2 id="privacy-title">안심하고 이야기해도 괜찮아요</h2>
+            <p>나의 기록은 안전하게 보관되며, 담당 선생님과 나만 확인할 수 있어요.</p>
+          </div>
+        </section>
+      </main>
+
+      <footer>
+        <a class="brand brand--footer" href="./index.html">
+          <span class="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 48 48"><path d="M24 39.5c-7.4-4.4-13.8-9.5-13.8-17.1 0-4.8 3.4-8.2 7.7-8.2 2.8 0 5 1.4 6.1 3.4 1.1-2 3.3-3.4 6.1-3.4 4.3 0 7.7 3.4 7.7 8.2 0 7.6-6.4 12.7-13.8 17.1Z"/><path class="brand-leaf" d="M24 16.8c-1-5.1 1.5-8.4 6.2-9.3-.2 4.6-2.2 7.6-6.2 9.3Z"/></svg>
+          </span>
+          <span>마음봄</span>
+        </a>
+        <p>오늘의 마음을 발견하고, 내일의 나를 키워요.</p>
+        <p class="copyright">© 2026 마음봄 · 사회정서학습 지원 서비스</p>
+      </footer>
+    </div>
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>

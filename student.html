@@ -1,0 +1,247 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#fff9f0" />
+    <meta name="description" content="챗봇과 오늘의 학교생활을 이야기하고 마음을 그림으로 표현하는 마음봄 학생 활동" />
+    <title>학생 활동 | 마음봄</title>
+  </head>
+  <body class="student-body">
+    <section id="student-auth-gate" class="student-auth-gate" aria-live="polite">
+      <div id="student-auth-checking" class="student-auth-message">
+        <span class="auth-spinner" aria-hidden="true"></span>
+        <h1>로그인 정보를 확인하고 있어요</h1>
+        <p>잠시만 기다려 주세요.</p>
+      </div>
+      <div id="student-login-required" class="student-auth-message" hidden>
+        <span class="auth-gate-icon" aria-hidden="true">🔐</span>
+        <h1>로그인이 필요한 활동이에요</h1>
+        <p id="student-auth-error">홈에서 Google 계정으로 로그인한 뒤 다시 시작해 주세요.</p>
+        <a class="auth-home-button" href="./index.html">로그인 화면으로 돌아가기</a>
+      </div>
+    </section>
+
+    <div id="student-app" class="student-app" hidden>
+      <header class="activity-header">
+        <a class="brand" href="./index.html" aria-label="마음봄 홈으로 돌아가기">
+          <span class="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 48 48">
+              <path d="M24 39.5c-7.4-4.4-13.8-9.5-13.8-17.1 0-4.8 3.4-8.2 7.7-8.2 2.8 0 5 1.4 6.1 3.4 1.1-2 3.3-3.4 6.1-3.4 4.3 0 7.7 3.4 7.7 8.2 0 7.6-6.4 12.7-13.8 17.1Z" />
+              <path class="brand-leaf" d="M24 16.8c-1-5.1 1.5-8.4 6.2-9.3-.2 4.6-2.2 7.6-6.2 9.3Z" />
+            </svg>
+          </span>
+          <span>마음봄</span>
+        </a>
+
+        <nav class="activity-steps" aria-label="오늘의 활동 단계">
+          <div class="activity-step is-active" data-step-indicator="key"><span>1</span><strong>준비</strong></div>
+          <i aria-hidden="true"></i>
+          <div class="activity-step" data-step-indicator="chat"><span>2</span><strong>마음 대화</strong></div>
+          <i aria-hidden="true"></i>
+          <div class="activity-step" data-step-indicator="draw"><span>3</span><strong>마음 그림</strong></div>
+        </nav>
+
+        <div class="student-account">
+          <span class="student-account-avatar">
+            <img id="student-user-photo" referrerpolicy="no-referrer" alt="" hidden />
+            <b id="student-user-initial" aria-hidden="true">학</b>
+          </span>
+          <span class="student-account-details">
+            <strong id="student-user-name">학생</strong>
+            <small id="student-user-email"></small>
+          </span>
+          <button id="student-logout" class="student-logout" type="button">로그아웃</button>
+        </div>
+      </header>
+
+      <main class="student-main">
+        <section id="api-gate" class="activity-view api-gate" aria-labelledby="api-title">
+          <div class="gate-illustration" aria-hidden="true">
+            <span class="gate-halo"></span><span class="gate-sprout">🌱</span>
+            <span class="gate-spark gate-spark--one">✦</span><span class="gate-spark gate-spark--two">·</span>
+          </div>
+          <p class="eyebrow"><span aria-hidden="true">●</span> 오늘의 마음 활동 준비</p>
+          <h1 id="api-title">마음봄과 이야기할<br />준비를 해볼까요?</h1>
+          <p class="gate-description">
+            OpenAI API 키를 확인하면 오늘의 대화를 시작할 수 있어요.<br />
+            입력한 키는 현재 브라우저 탭의 메모리에서만 사용됩니다.
+          </p>
+
+          <form id="api-key-form" class="api-key-form" novalidate>
+            <label for="api-key">OpenAI API Key</label>
+            <div class="key-input-wrap">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="8" cy="12" r="4"/><path d="M12 12h9M17 12v3M20 12v2"/></svg>
+              <input id="api-key" name="apiKey" type="password" inputmode="text" autocomplete="off" spellcheck="false" placeholder="sk-..." aria-describedby="key-help key-status" required />
+              <button id="toggle-key" class="icon-button key-toggle" type="button" aria-label="API 키 표시">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2.5 12s3.5-6 9.5-6 9.5 6 9.5 6-3.5 6-9.5 6-9.5-6-9.5-6Z"/><circle cx="12" cy="12" r="2.5"/></svg>
+              </button>
+            </div>
+            <p id="key-help" class="form-help">
+              <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 8V6a5 5 0 0 1 10 0v2"/><path d="M3.5 8h13v10h-13V8Z"/></svg>
+              키는 저장되지 않으며 OpenAI API 요청에만 사용돼요.
+            </p>
+            <p id="key-status" class="form-status" role="status" aria-live="polite"></p>
+            <button id="verify-key" class="primary-button verify-button" type="submit">
+              <span>API 키 확인하고 시작하기</span>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7"/></svg>
+            </button>
+          </form>
+
+          <aside class="security-note">
+            <strong>꼭 확인해 주세요</strong>
+            <p>브라우저에서 API를 직접 호출하면 키가 개발자 도구에 노출될 수 있어요. 이 방식은 개인 테스트용으로만 사용하고, 실제 배포 전에는 서버에서 안전하게 관리해야 해요.</p>
+          </aside>
+        </section>
+
+        <section id="chat-view" class="activity-view chat-view" aria-labelledby="chat-title" hidden>
+          <div class="view-heading">
+            <p class="eyebrow"><span aria-hidden="true">●</span> 오늘의 마음 대화</p>
+            <h1 id="chat-title">오늘 학교에서 있었던 일을 들려주세요</h1>
+            <p>세 번 이상 이야기한 뒤 대화를 마칠 수 있어요. 최대 일곱 번까지 천천히 나눠요.</p>
+          </div>
+
+          <div class="chat-layout">
+            <section class="chat-card" aria-label="마음봄 챗봇 대화">
+              <header class="chat-card-header">
+                <div class="bot-profile">
+                  <span class="bot-avatar" aria-hidden="true">봄</span>
+                  <span><strong>마음봄</strong><small><i></i> 함께 이야기하고 있어요</small></span>
+                </div>
+                <span class="model-badge">GPT-5.4 mini</span>
+              </header>
+
+              <div id="chat-messages" class="chat-messages" role="log" aria-live="polite" aria-relevant="additions">
+                <article class="chat-message chat-message--bot">
+                  <span class="message-avatar" aria-hidden="true">봄</span>
+                  <div><span class="message-author">마음봄</span><p>안녕! 오늘 학교에서 보낸 하루 중 가장 먼저 떠오르는 순간은 무엇이야? 기쁘거나 속상한 일, 평범한 일도 모두 좋아.</p></div>
+                </article>
+              </div>
+
+              <div id="typing-indicator" class="typing-indicator" aria-label="마음봄이 답변을 작성하고 있어요" hidden><span></span><span></span><span></span></div>
+
+              <form id="chat-form" class="chat-form">
+                <label class="sr-only" for="chat-input">마음봄에게 보낼 이야기</label>
+                <textarea id="chat-input" rows="1" maxlength="600" placeholder="오늘 있었던 일을 편하게 적어보세요…" required></textarea>
+                <button id="send-message" class="send-button" type="submit" aria-label="메시지 보내기">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m4 4 17 8-17 8 3-8-3-8Z"/><path d="M7 12h14"/></svg>
+                </button>
+              </form>
+              <p id="chat-error" class="chat-error" role="alert"></p>
+            </section>
+
+            <aside class="conversation-panel">
+              <div class="turn-card">
+                <div class="turn-card-top"><span>오늘의 대화</span><strong><b id="turn-count">0</b> / 7회</strong></div>
+                <div class="turn-track" aria-hidden="true"><span id="turn-progress"></span></div>
+                <p id="turn-guidance">3번 대화하면 그림 활동으로 넘어갈 수 있어요.</p>
+              </div>
+              <div class="gentle-tip"><span aria-hidden="true">☀️</span><div><strong>천천히 이야기해도 괜찮아요</strong><p>정답은 없어요. 오늘 느낀 마음을 있는 그대로 들려주세요.</p></div></div>
+              <button id="finish-chat" class="secondary-button finish-chat" type="button" disabled>
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h14v16H5V4Z"/><path d="m8 12 2.5 2.5L16 9"/></svg>
+                <span>Chatbot과의 대화 끝내기</span>
+              </button>
+              <p id="finish-help" class="finish-help">3회 이상 대화하면 버튼이 활성화돼요.</p>
+            </aside>
+          </div>
+        </section>
+
+        <section id="draw-view" class="activity-view draw-view" aria-labelledby="draw-title" hidden>
+          <div class="view-heading draw-heading">
+            <p class="eyebrow"><span aria-hidden="true">●</span> 오늘의 마음 그림</p>
+            <h1 id="draw-title">오늘 하루를 색과 모양으로 표현해 보세요</h1>
+            <p>잘 그리지 않아도 괜찮아요. 지금 떠오르는 색과 선을 자유롭게 남겨보세요.</p>
+          </div>
+
+          <div class="drawing-workspace">
+            <aside class="drawing-tools" aria-label="그림 도구">
+              <div class="tool-section">
+                <span class="tool-label">도구</span>
+                <div class="tool-toggle" role="group" aria-label="그리기 도구 선택">
+                  <button class="tool-button is-selected" type="button" data-tool="pen" aria-pressed="true">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m4 20 2-7L17 2l5 5L11 18l-7 2Z"/><path d="m6 13 5 5M15 4l5 5"/></svg>펜
+                  </button>
+                  <button class="tool-button" type="button" data-tool="eraser" aria-pressed="false">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m3 15 9-11 9 8-7 8H8l-5-5Z"/><path d="m8 20 7-9"/></svg>지우개
+                  </button>
+                </div>
+              </div>
+
+              <div class="tool-section">
+                <span class="tool-label">색상</span>
+                <div id="color-palette" class="color-palette" role="group" aria-label="펜 색상 선택">
+                  <button class="color-swatch is-selected" type="button" data-color="#39443d" style="--swatch:#39443d" aria-label="짙은 회색" aria-pressed="true"></button>
+                  <button class="color-swatch" type="button" data-color="#e77c61" style="--swatch:#e77c61" aria-label="산호색" aria-pressed="false"></button>
+                  <button class="color-swatch" type="button" data-color="#f2bd4f" style="--swatch:#f2bd4f" aria-label="노란색" aria-pressed="false"></button>
+                  <button class="color-swatch" type="button" data-color="#73a47e" style="--swatch:#73a47e" aria-label="초록색" aria-pressed="false"></button>
+                  <button class="color-swatch" type="button" data-color="#5b9fb5" style="--swatch:#5b9fb5" aria-label="하늘색" aria-pressed="false"></button>
+                  <button class="color-swatch" type="button" data-color="#5e72b5" style="--swatch:#5e72b5" aria-label="파란색" aria-pressed="false"></button>
+                  <button class="color-swatch" type="button" data-color="#9b76b4" style="--swatch:#9b76b4" aria-label="보라색" aria-pressed="false"></button>
+                  <button class="color-swatch" type="button" data-color="#e790a8" style="--swatch:#e790a8" aria-label="분홍색" aria-pressed="false"></button>
+                </div>
+              </div>
+
+              <div class="tool-section range-tools">
+                <label for="brightness-range"><span>펜 명도</span><output id="brightness-output">100%</output></label>
+                <input id="brightness-range" type="range" min="40" max="160" value="100" />
+                <label for="opacity-range"><span>불투명도</span><output id="opacity-output">100%</output></label>
+                <input id="opacity-range" type="range" min="10" max="100" value="100" />
+                <label for="size-range"><span>브러시 크기</span><output id="size-output">8px</output></label>
+                <input id="size-range" type="range" min="2" max="42" value="8" />
+                <div class="brush-preview-row"><span>미리보기</span><i id="brush-preview"></i></div>
+              </div>
+            </aside>
+
+            <section class="canvas-panel" aria-label="그림 그리기 영역">
+              <div class="canvas-toolbar">
+                <p><span aria-hidden="true">✦</span> 나만의 마음 캔버스</p>
+                <div>
+                  <button id="undo-drawing" class="canvas-action" type="button" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 7-5 5 5 5"/><path d="M5 12h9a5 5 0 0 1 5 5"/></svg>되돌리기</button>
+                  <button id="clear-drawing" class="canvas-action" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M7 7l1 13h8l1-13"/></svg>전체 지우기</button>
+                </div>
+              </div>
+              <div id="canvas-wrap" class="canvas-wrap">
+                <canvas id="drawing-canvas" aria-label="오늘 하루를 표현하는 그림 캔버스"></canvas>
+                <p id="canvas-hint" class="canvas-hint"><span aria-hidden="true">✎</span> 마우스나 손가락으로 자유롭게 그려보세요</p>
+              </div>
+              <p class="canvas-caption">그림은 아직 서버로 전송되지 않으며, 제출 전까지 이 화면에만 있어요.</p>
+            </section>
+          </div>
+
+          <div class="submit-area">
+            <button id="submit-drawing" class="primary-button submit-button" type="button">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v13M7 8l5-5 5 5"/><path d="M5 14v6h14v-6"/></svg>
+              <span>오늘의 마음 제출하기</span>
+            </button>
+            <p id="submission-status" role="status" aria-live="polite">대화 기록은 Firestore에, 그림은 PNG 형식으로 Storage에 안전하게 저장돼요.</p>
+          </div>
+        </section>
+
+        <section id="complete-view" class="activity-view complete-view" aria-labelledby="complete-title" hidden>
+          <div class="complete-icon" aria-hidden="true"><span>✓</span></div>
+          <p class="eyebrow"><span aria-hidden="true">●</span> 오늘의 활동 완료</p>
+          <h1 id="complete-title">오늘의 마음을<br />멋지게 표현했어요!</h1>
+          <p>대화 기록과 오늘의 그림이 안전하게 제출되었어요.<br />소중한 마음을 표현해 주어서 고마워요.</p>
+          <button id="return-drawing" class="secondary-button" type="button">그림 다시 보기</button>
+          <a class="text-link" href="./index.html">홈으로 돌아가기</a>
+        </section>
+      </main>
+
+      <footer class="activity-footer"><p>마음봄은 의료·상담 서비스가 아니에요. 위급하거나 많이 힘들다면 가까운 어른이나 전문기관에 바로 도움을 요청하세요.</p></footer>
+    </div>
+
+    <div id="confirm-dialog" class="dialog-backdrop" hidden>
+      <div class="confirm-dialog" role="dialog" aria-modal="true" aria-labelledby="dialog-title" aria-describedby="dialog-description">
+        <span class="dialog-icon" aria-hidden="true">🎨</span>
+        <h2 id="dialog-title">대화를 마치고 그림을 그릴까요?</h2>
+        <p id="dialog-description">그림 활동으로 이동하면 이번 대화에는 더 이상 메시지를 보낼 수 없어요.</p>
+        <div>
+          <button id="cancel-finish" class="dialog-button dialog-button--cancel" type="button">조금 더 이야기하기</button>
+          <button id="confirm-finish" class="dialog-button dialog-button--confirm" type="button">그림 그리러 가기</button>
+        </div>
+      </div>
+    </div>
+
+    <script type="module" src="/src/student.js"></script>
+  </body>
+</html>
