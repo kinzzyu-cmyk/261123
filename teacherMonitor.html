@@ -3,16 +3,24 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <meta name="theme-color" content="#f5faf6" />
     <meta name="robots" content="noindex, nofollow" />
     <meta name="description" content="학생들의 마음 대화와 그림을 살펴보는 마음봄 교사 대시보드" />
     <title>교사 대시보드 | 마음봄</title>
+    <style>
+      body { margin: 0; font-family: "Noto Sans KR", system-ui, sans-serif; }
+      #teacher-access-check { min-height: 100vh; padding: 1.5rem; box-sizing: border-box; display: grid; place-content: center; justify-items: center; text-align: center; background: #f7faf5; }
+      #teacher-access-link { margin-top: 1rem; color: #28513a; }
+      [hidden] { display: none !important; }
+    </style>
   </head>
   <body class="teacher-page">
     <section id="teacher-access-check" class="teacher-access-check" aria-live="polite">
       <span class="teacher-access-spinner" aria-hidden="true"></span>
       <h1>관리자 권한을 확인하고 있어요</h1>
-      <p>확인이 끝나면 교사 대시보드가 열립니다.</p>
+      <p id="teacher-access-message">확인이 끝나면 교사 대시보드가 열립니다.</p>
+      <a id="teacher-access-link" href="./index.html#teacher" hidden>오늘의 핏으로 이동</a>
     </section>
 
     <div id="teacher-dashboard" class="teacher-dashboard" hidden>
@@ -151,6 +159,6 @@
       </form>
     </dialog>
 
-    <script type="module" src="/src/admin.js"></script>
+    <script type="module" src="/src/teacherEntry.js"></script>
   </body>
 </html>

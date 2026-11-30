@@ -13,9 +13,9 @@ import {
   uploadBytes,
 } from 'firebase/storage'
 import { firebaseApp } from './firebaseConfig.js'
+import { STUDENT_ACTIVITY_COLLECTION, STUDENT_DRAWING_FOLDER } from './legacyRecordPaths.js'
 
-export const STUDENT_ACTIVITY_COLLECTION = 'studentActivities'
-export const STUDENT_DRAWING_FOLDER = 'student-drawings'
+export { STUDENT_ACTIVITY_COLLECTION, STUDENT_DRAWING_FOLDER }
 
 function toTimestamp(milliseconds) {
   return Timestamp.fromMillis(Math.round(milliseconds))

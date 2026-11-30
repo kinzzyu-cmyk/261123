@@ -1,0 +1,72 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function fitGoogle() {
+      return request.auth != null && request.auth.token.firebase.sign_in_provider == 'google.com';
+    }
+    function fitStudent(uid, classId) {
+      return request.auth != null && request.auth.uid == uid
+        && request.auth.token.firebase.sign_in_provider == 'custom'
+        && fitStudentProfile(uid, classId);
+    }
+    function fitStudentProfile(uid, classId) {
+      let profile = get(/databases/$(database)/documents/todaysFitUsers/$(uid)).data;
+      return profile.active == true && profile.classId == classId && profile.authVersion == request.auth.token.fitVersion;
+    }
+    function fitAssigned(classId) {
+      return fitGoogle()
+        && get(/databases/$(database)/documents/todaysFitTeacherRoles/$(request.auth.uid)).data.active == true
+        && request.auth.uid in get(/databases/$(database)/documents/todaysFitClasses/$(classId)).data.teacherUids;
+    }
+    function fitProjectScope(project) {
+      return fitStudent(project.ownerUid, project.classId) || fitAssigned(project.classId);
+    }
+    function fitProject(projectId) {
+      return get(/databases/$(database)/documents/todaysFitProjects/$(projectId)).data;
+    }
+    match /todaysFitClasses/{classId} {
+      allow read: if fitAssigned(classId);
+      allow write: if false;
+    }
+    match /todaysFitUsers/{uid} {
+      allow read: if fitStudent(uid, resource.data.classId) || fitAssigned(resource.data.classId);
+      allow write: if false;
+    }
+    match /todaysFitProjects/{projectId} {
+      allow read: if fitProjectScope(resource.data);
+      allow write: if false;
+      match /stages/{stage} {
+        allow read: if fitProjectScope(fitProject(projectId));
+        allow write: if false;
+      }
+      match /assets/{image} {
+        allow read: if fitProjectScope(fitProject(projectId));
+        allow write: if false;
+      }
+      match /submissions/{version} {
+        allow read: if fitProjectScope(fitProject(projectId));
+        allow write: if false;
+      }
+      match /responses/{feedback} {
+        allow read: if fitProjectScope(fitProject(projectId));
+        allow write: if false;
+      }
+      match /feedback/{feedback} {
+        allow read: if fitProjectScope(fitProject(projectId));
+        allow write: if false;
+        match /edits/{edit} {
+          allow read: if fitAssigned(fitProject(projectId).classId);
+          allow write: if false;
+        }
+      }
+      match /assessments/{assessment} {
+        allow get: if fitAssigned(fitProject(projectId).classId) ||
+          (assessment == 'current' && resource.data.published == true && fitProjectScope(fitProject(projectId)));
+        allow list, write: if false;
+      }
+    }
+    match /todaysFitCredentials/{code} { allow read, write: if false; }
+    match /todaysFitTeacherRoles/{uid} { allow read, write: if false; }
+    match /todaysFitLoginLimits/{key} { allow read, write: if false; }
+  }
+}
