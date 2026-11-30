@@ -357,7 +357,7 @@ async function loadDrawing(activity) {
 
   try {
     const { fetchDrawingBlob } = await getDataService()
-    const blob = await fetchDrawingBlob(activity.drawing?.storagePath)
+    const blob = await fetchDrawingBlob(activity)
     if (requestId !== state.drawingRequestId) return
 
     state.currentDrawingUrl = URL.createObjectURL(blob)
@@ -368,9 +368,10 @@ async function loadDrawing(activity) {
     drawingFigure.hidden = false
   } catch (error) {
     if (requestId !== state.drawingRequestId) return
-    const message = error?.code === 'storage/unauthorized'
-      ? '그림을 볼 권한이 없어요. Storage 보안 규칙을 확인해 주세요.'
-      : '그림을 불러오지 못했어요. Storage 권한과 CORS 설정을 확인해 주세요.'
+    const message = {
+      'storage/invalid-activity-path': '이 기록의 그림 경로가 일치하지 않습니다. 원본 기록을 확인해 주세요.',
+      'storage/unauthorized': '그림을 볼 권한이 없어요. Storage 보안 규칙을 확인해 주세요.',
+    }[error?.code] ?? '그림을 불러오지 못했어요. Storage 권한과 CORS 설정을 확인해 주세요.'
     showDrawingError(message)
   }
 }
@@ -479,7 +480,7 @@ async function deletePendingActivity() {
 
   try {
     const { deleteStudentActivity } = await getDataService()
-    const result = await deleteStudentActivity(activity.id, activity.drawing?.storagePath)
+    const result = await deleteStudentActivity(activity)
     const deletedWasSelected = state.selectedActivityId === activity.id
     state.activities = state.activities.filter((item) => item.id !== activity.id)
 
@@ -497,9 +498,11 @@ async function deletePendingActivity() {
       result.storageDeleted ? 'success' : 'warning',
     )
   } catch (error) {
-    const message = error?.code === 'permission-denied' || error?.code === 'storage/unauthorized'
-      ? '삭제 권한이 없어요. Firebase 보안 규칙을 확인해 주세요.'
-      : '기록을 삭제하지 못했어요. 다시 시도해 주세요.'
+    const message = {
+      'storage/invalid-activity-path': '그림 경로가 일치하지 않아 기록을 보존했습니다. 원본 기록을 확인해 주세요.',
+      'permission-denied': '삭제 권한이 없어요. Firebase 보안 규칙을 확인해 주세요.',
+      'storage/unauthorized': '삭제 권한이 없어요. Firebase 보안 규칙을 확인해 주세요.',
+    }[error?.code] ?? '기록을 삭제하지 못했어요. 다시 시도해 주세요.'
     showToast(message, 'error')
   } finally {
     state.pendingDeleteId = null

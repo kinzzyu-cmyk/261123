@@ -1,0 +1,10 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    // LMS 파일은 verifyIdToken 및 소유/담당 학급 검증을 거치는 Netlify 함수로만 전달합니다.
+    // Cloud Storage의 공개 IAM 또는 다른 일치 규칙에서 이 경로를 허용하지 마세요.
+    match /todays-fit/{uid}/{projectId}/works/{fileId} {
+      allow read, write: if false;
+    }
+  }
+}

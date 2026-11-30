@@ -1,0 +1,403 @@
+import { card, escape, label, list, select, routes, briefFields, studioFields } from '../fitViews.js'
+import { firstFit, historyView, outfitComparison, recommendationBase, styleBoard, teacherEvidence } from '../portfolio.js'
+
+const statuses = {
+  not_started: '미시작', in_progress: '진행 중', submitted: '제출', revision_requested: '수정 요청',
+  resubmitted: '재제출', completed: '평가 완료',
+}
+export const statusName = value => statuses[value] ?? '미시작'
+export const stageName = value => routes.find(item => item[0] === value)?.[2] ?? '수업 시작'
+const date = value => value ? new Date(value).toLocaleString('ko-KR') : '—'
+const feedbackTypes = ['칭찬 및 강점', '추가 탐구 질문', '디자인 개선 제안', '수정 요청', '최종 종합 피드백']
+const stageOptions = routes.slice(0, 8).map(([id, , name]) => [id, name])
+const action = (name, command, value = '') => `<button type="button" class="button" data-lms-action="${command}" data-value="${escape(value)}">${name}</button>`
+const form = (name, contents, submit) => `<form data-lms-form="${name}">${contents}<button type="submit" class="button primary">${submit}</button></form>`
+const input = (name, title, value = '', required = false) => label(title, `<input name="${name}" value="${escape(value)}"${required ? ' required' : ''}>`)
+const area = (name, title, value = '', required = false) => label(title, `<textarea name="${name}" rows="3"${required ? ' required' : ''}>${escape(value)}</textarea>`)
+const option = (name, title, values, active) => label(title, select(values, active, `name="${name}"`))
+const check = (name, title, value = false) => `<label class="check"><input type="checkbox" name="${name}"${value ? ' checked' : ''}>${title}</label>`
+
+export function loginPanel({ state, teacher = false, retry = false } = {}) {
+  const disabled = ['unconfigured', 'loading'].includes(state) ? ' disabled' : ''
+  const info = state === 'unconfigured' ? 'Firebase 웹 설정과 학교 학습 서버가 필요합니다. 공개 데모는 홈에서 바로 체험할 수 있습니다.'
+    : state === 'loading' ? '로그인 환경을 확인하고 있습니다.'
+      : teacher ? '오늘의 핏 교사로 승인된 Google 계정을 사용하세요.' : '담당 교사가 발급한 학습자 코드와 12자리 PIN을 입력하세요.'
+  return card(teacher ? 'TEACHER LOGIN · 교사 로그인' : 'STUDENT LOGIN · 학생 로그인', `<p class="notice">${info}</p>
+    ${teacher ? `<button id="teacher-login-panel" class="button primary" type="button"${disabled}>Google 계정으로 로그인</button>` :
+      `<form id="student-login-form">
+      ${label('학습자 코드', '<input name="code" placeholder="FIT-2A-001" autocomplete="username" autocapitalize="characters" maxlength="32" required>')}
+      ${label('개인 인증 PIN', '<input name="pin" type="password" inputmode="numeric" autocomplete="current-password" pattern="[0-9]{12}" maxlength="12" required>')}
+      <button class="button primary" type="submit"${disabled}>학생 로그인</button>
+      </form>`}
+    <p id="lms-login-error" class="lms-error" role="alert"></p>
+    ${retry ? '<button id="lms-session-retry" class="button" type="button">인증 확인 다시 시도</button>' : ''}
+    <p><a href="?demo=1#brief">로그인 없이 예시 데모 체험하기</a></p>`, 'lms-login')
+}
+
+export function csvText(headers, rows) {
+  const cell = value => {
+    const raw = String(value ?? '')
+    const escaped = /^[\t\r\n]|^\s*[=+\-@＝＋－＠]/u.test(raw) ? "'" + raw : raw
+    return '"' + escaped.replaceAll('"', '""') + '"'
+  }
+  return '\ufeff' + [headers, ...rows].map(row => row.map(cell).join(',')).join('\r\n')
+}
+function download(name, columns, rows) {
+  const url = URL.createObjectURL(new Blob([csvText(columns, rows)], { type: 'text/csv;charset=utf-8' }))
+  const link = document.createElement('a')
+  link.href = url
+  link.download = name + '.csv'
+  link.click()
+  setTimeout(() => URL.revokeObjectURL(url), 1000)
+}
+
+function assessmentView(result) {
+  if (!result) return '<p class="muted">공개된 평가가 없습니다.</p>'
+  return `<p><strong>제출 버전 ${escape(result.submissionVersion)}</strong></p>${result.entries.map(item =>
+    `<article class="card"><h3>${escape(item.label)} · ${escape(item.level)}수준 (${escape(item.points)}점 배점)</h3><p>${escape(item.rationale)}</p></article>`).join('')}<p>${escape(result.finalFeedback)}</p>`
+}
+
+function feedbackCard(item, student = false) {
+  return `<article class="card lms-feedback">
+    <p class="eyebrow">${stageName(item.stageId)} · ${escape(item.feedbackType)} · ${escape(date(item.updatedAt))}</p>
+    <h3>${escape(item.title)}</h3><p class="lms-prose">${escape(item.feedbackText)}</p>
+    <p>${item.readAt ? '읽음' : '미확인'}${item.revisionRequested ? ' · 수정 요청' : ''}${item.resubmitRequired ? ' · 재제출 필요' : ''} · ${item.response ? '학생 응답 있음' : '응답 대기'}</p>
+    ${item.response ? list(item.response, { insight: '새로 알게 된 점', adoption: '반영 여부', change: '수정한 요소', reason: '수정·미반영 이유' }) : ''}
+    ${item.response?.imageId ? `<img class="asset" data-image="${escape(item.response.imageId)}" alt="피드백 반영 후 학생 작품" hidden>` : ''}
+    ${student ? `${action('읽음 처리 후 학습 단계로 이동', 'feedback-open', item.id)}
+    <details><summary>피드백 반영 기록 작성</summary>
+      <form data-lms-form="feedback-respond" data-value="${escape(item.id)}">
+      ${area('insight', '새롭게 알게 된 점', item.response?.insight, true)}
+      ${option('adoption', '반영 여부', ['반영', '일부 반영', '미반영'], item.response?.adoption)}
+      ${area('change', '수정한 디자인 요소', item.response?.change)}
+      ${area('reason', '수정한 이유 또는 반영하지 않은 이유', item.response?.reason, true)}
+      ${label('수정 후 이미지 · 선택', '<input type="file" name="responseImage" accept="image/jpeg,image/png,image/webp">')}
+      <button type="submit" class="button primary">응답 저장</button></form></details>` :
+      `${action('수정 이력 보기', 'feedback-history', item.id)} ${action('피드백 수정', 'feedback-edit', item.id)}`}
+  </article>`
+}
+
+export function mountStudent(root, { detail, api, openProject, refresh, upload, image, notice }) {
+  const projectId = detail.project.id
+  const kind = root.dataset.kind
+  if (kind === 'records') {
+    api('projects.list').then(records => {
+      if (!root.isConnected) return
+      root.innerHTML = card('저장된 학습 프로젝트', records.length ? `<ul class="lms-list">${records
+        .sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt))).map(p =>
+          `<li><div><strong>${stageName(p.currentStage)}</strong><p>${statusName(p.status)} · ${escape(p.progress)}% · ${escape(date(p.updatedAt))}</p></div>
+          ${action(p.id === projectId ? '현재 프로젝트 이어하기' : '이 프로젝트 열기', 'open-project', p.id)}</li>`).join('')}</ul>` : '<p>저장된 기록이 없습니다.</p>')
+    }).catch(error => { if (root.isConnected) root.textContent = error.message })
+  } else {
+    root.innerHTML = `<div class="lms-actions">${action('새 피드백 확인', 'refresh-feedback')}</div>
+    <div class="lms-stack">${detail.feedback.map(item => feedbackCard(item, true)).join('') || '<p>도착한 교사 피드백이 없습니다.</p>'}</div>
+    ${card('공개된 평가 결과', assessmentView(detail.assessment), 'section-gap')}`
+    image(root, projectId)
+  }
+  root.addEventListener('click', async event => {
+    const button = event.target.closest('[data-lms-action]')
+    if (!button) return
+    const { lmsAction, value } = button.dataset
+    button.disabled = true
+    try {
+      if (lmsAction === 'open-project') await openProject(value)
+      if (lmsAction === 'refresh-feedback') await refresh()
+      if (lmsAction === 'feedback-open') {
+        await api('feedback.read', { projectId, feedbackId: value })
+        const item = detail.feedback.find(entry => entry.id === value)
+        if (root.isConnected) location.hash = item?.stageId ?? 'review'
+        await refresh()
+      }
+    } catch (error) { notice(error.message) }
+    finally { button.disabled = false }
+  })
+  root.addEventListener('submit', async event => {
+    event.preventDefault()
+    const target = event.target
+    const data = Object.fromEntries(new FormData(target))
+    const feedbackId = target.dataset.value
+    const submit = target.querySelector('[type="submit"]')
+    submit.disabled = true
+    try {
+      const previous = detail.feedback.find(item => item.id === feedbackId)?.response?.imageId ?? ''
+      const imageId = data.responseImage?.size ? await upload(data.responseImage) : previous
+      await api('feedback.respond', {
+        projectId, feedbackId, imageId, insight: data.insight, adoption: data.adoption, change: data.change, reason: data.reason,
+      })
+      await refresh()
+      notice('피드백 반영 기록을 저장했습니다.')
+    } catch (error) { notice(error.message) }
+    finally { submit.disabled = false }
+  })
+}
+
+const panes = [
+  ['overview', 'OVERVIEW', '전체 학습 현황'], ['students', 'STUDENT MANAGEMENT', '학생 관리'],
+  ['records', 'LEARNING RECORDS', '학습 과정'], ['feedback', 'FEEDBACK CENTER', '피드백 관리'],
+  ['assessment', 'ASSESSMENT', '과정 평가'], ['gallery', 'STYLE GALLERY', '작품 갤러리'], ['export', 'DATA EXPORT', 'CSV 내보내기'],
+]
+const tabOptions = [...stageOptions.slice(1), ['versions', '수정 및 제출 이력']]
+function projectTable(students, projects) {
+  return `<div class="table-wrap"><table><thead><tr><th>학습자 코드</th><th>별명</th><th>진행률</th><th>상태</th><th>기록</th></tr></thead><tbody>
+  ${students.map(student => {
+    const project = projects.find(row => row.id === student.activeProjectId)
+    const progress = project?.progress ?? 0
+    return `<tr><th scope="row">${escape(student.studentCode)}</th><td>${escape(student.alias || '—')}</td>
+       <td><progress aria-label="학습 진행률" max="100" value="${progress}"></progress> ${progress}%</td>
+       <td>${statusName(project?.status)}${student.active ? '' : ' · 비활성'}</td>
+       <td>${project ? action('학습 과정 열기', 'record', project.id) : '—'}</td></tr>`
+  }).join('')}</tbody></table></div>`
+}
+function stageView(detail, stage, comparison) {
+  const { draft, stageData, versions } = detail
+  switch (stage) {
+    case 'brief': return card('의뢰 조건 분석', list(draft.brief, briefFields))
+    case 'first-fit': return card('최초 코디와 사전 예측', firstFit(draft))
+    case 'recommendation':
+      return card('입력 조건과 시스템 추천', list(stageData.recommendation?.recommendedConditions ?? draft.conditions, {
+        purpose: 'TPO', weather: '날씨', activity: '활동', walkMinutes: '걷는 시간(분)', fit: '핏', color: '색상',
+      }) + (stageData.recommendation?.recommendations ?? []).map(look => card(escape(look.number + ' · ' + look.name),
+        list(look.items, { top: '상의', bottom: '하의', outer: '겉옷', shoes: '신발', accessory: '액세서리' }) +
+        `<p>${escape(look.reason)}</p>`)).join(''))
+    case 'lab': return card('A/B 탐구 · 사전 예측, 조건과 해석', historyView(draft.lab.history))
+    case 'studio': return outfitComparison(draft, recommendationBase(draft)) + card('재설계 근거', list(draft.studio, studioFields))
+    case 'review': return teacherEvidence(draft)
+    case 'board': return `<div class="lms-board-print">${styleBoard(comparison?.draft ?? draft)}</div>` + action('인쇄 · PDF 저장', 'print')
+    case 'versions': return card('수정·제출 버전', versions.length ?
+      form('version-compare', option('before', '비교 전', versions.map(v => [v.id, `Version ${v.version} · ${date(v.submittedAt)}`]), comparison?.[0]?.version) +
+        option('after', '비교 후', versions.map(v => [v.id, `Version ${v.version} · ${date(v.submittedAt)}`]), comparison?.[1]?.version ?? versions.at(-1).id), '버전 비교') +
+        (comparison ? `<div class="split lms-versions">${comparison.map(v => card(`Version ${escape(v.version)}`, styleBoard(v.draft))).join('')}</div>` : '') : '<p>제출 기록이 없습니다.</p>')
+    default: return ''
+  }
+}
+
+export function mountTeacher(root, { api, image, notice }) {
+  let groups = [], group = '', data = { students: [], projects: [] }, detail, rubric, compare, editing, edits
+  let pane = 'overview', stage = 'brief', feedbackStage = 'brief', search = '', filter = '', credentials = [], gallery = []
+  let loading = true, errorText = ''
+  const visibleStudents = () => data.students.filter(s => {
+    const p = data.projects.find(item => item.id === s.activeProjectId)
+    return (!filter || (p?.status ?? 'not_started') === filter) &&
+      (s.studentCode + ' ' + s.alias).toLowerCase().includes(search.toLowerCase())
+  })
+  const byProject = () => detail ? { projectId: detail.project.id } : {}
+  function controls() {
+    return `<div class="lms-controls">${option('classId', '담당 학급·동아리', [['', '학급 선택'], ...groups.map(g => [g.id, g.name])], group)}
+    ${form('search', input('query', '코드 또는 별명 검색', search) + option('status', '제출 상태', [['', '전체'], ...Object.entries(statuses)], filter), '검색')}`
+      + '</div>'
+  }
+  function credentialsView() {
+    return credentials.length ? card('이번에 발급한 PIN · 이 화면에서만 확인 가능', `<ul>${credentials.map(item => `<li>${item.error ? `행 ${escape(item.row)} · ${escape(item.error)}` : `<strong>${escape(item.studentCode)}</strong> · <code>${escape(item.pin)}</code>`}</li>`).join('')}</ul>${action('PIN 표시 닫기', 'pin-close')}`, 'lms-credentials') : ''
+  }
+  function accounts() {
+    return `${card('학급·동아리 생성', form('class-create', input('name', '학급·동아리 이름', '', true) + input('prefix', '학급 코드 (영문·숫자)', '', true), '학급 만들기'))}
+    ${group ? `<div class="split section-gap">
+      ${card('학생 개별 등록', form('student-register', input('code', '학습자 코드 · 비우면 자동 발급') + input('alias', '별명') +
+      option('grade', '학년', [1, 2, 3], 2) + input('number', '학생 번호 · 선택'), '계정 발급'))}
+      ${card('학생 목록 일괄 등록', form('student-batch', '<p>한 줄에 학습자 코드, 별명, 학년, 학생 번호 순서로 입력합니다. 최대 25명이며 코드는 비워도 됩니다.</p>' +
+      area('students', '학생 목록', '', true), '계정 일괄 발급'))}</div>
+    <ul class="lms-list">${visibleStudents().map(student => `<li><div><strong>${escape(student.studentCode)}</strong> · ${escape(student.alias || '별명 미등록')}
+        <p>${escape(student.grade)}학년 · ${student.active ? '활성' : '비활성'} · 등록 ${escape(date(student.createdAt))}</p></div>
+        <div class="actions">${action(student.active ? '비활성화' : '활성화', student.active ? 'disable' : 'enable', student.uid)}${action('PIN 재설정', 'reset', student.uid)}</div></li>`).join('')}</ul>` : ''}`
+  }
+  function overview() {
+    const active = visibleStudents().map(s => data.projects.find(p => p.id === s.activeProjectId))
+    const total = data.students.length
+    const all = data.students.map(s => data.projects.find(p => p.id === s.activeProjectId))
+    const counts = [['등록 학생', total], ...Object.entries(statuses).map(([key, title]) =>
+      [title, all.filter(p => (p?.status ?? 'not_started') === key).length]),
+    ['피드백 대기', all.filter(p => p?.submittedAt && (!p.lastFeedbackAt || p.lastFeedbackAt < p.submittedAt) && p.status !== 'completed').length]]
+    return `<div class="lms-metrics">${counts.map(([title, count]) => `<div><strong>${count}</strong><span>${title}</span></div>`).join('')}</div>
+      ${active.length ? projectTable(visibleStudents(), data.projects) : '<p>표시할 학생이 없습니다.</p>'}`
+  }
+  function selectedOverview() {
+    return `<div class="lms-record-header"><p class="notice"><strong>${escape(detail.profile.studentCode)} · ${escape(detail.profile.alias || '별명 미등록')}</strong> · ${escape(data.group?.name)} ·
+    ${stageName(detail.project.currentStage)} · ${escape(detail.project.progress)}% · ${statusName(detail.project.status)}<br>
+    마지막 접속 ${escape(date(detail.project.lastAccessAt))} · 최근 피드백 ${escape(date(detail.project.lastFeedbackAt))}</p>
+    ${option('record-project', '학생의 프로젝트', data.projects.filter(p => p.ownerUid === detail.project.ownerUid)
+      .map(p => [p.id, `${date(p.createdAt)} · ${statusName(p.status)}`]), detail.project.id)}</div>`
+  }
+  function feedbackView() {
+    return card('학생에게 피드백 작성하기', form('feedback', option('stageId', '학습 단계', stageOptions, editing?.stageId ?? feedbackStage) +
+      option('feedbackType', '피드백 유형', feedbackTypes, editing?.feedbackType) + input('title', '제목', editing?.title, true) +
+      area('feedbackText', '피드백 내용', editing?.feedbackText, true) +
+      check('revisionRequested', '수정 요청 또는 수정 권한 다시 열기', editing?.revisionRequested) +
+      check('resubmitRequired', '재제출 필요', editing?.resubmitRequired), editing ? '수정한 피드백 전달하기' : '학생에게 전달하기')) +
+      `<div class="lms-stack section-gap">${detail.feedback.map(item => feedbackCard(item)).join('')}</div>` +
+      (edits ? card('피드백 수정 이력', edits.map(entry => `<p>${escape(date(entry.supersededAt))} · ${escape(entry.title)}</p><p class="lms-prose">${escape(entry.feedbackText)}</p>`).join('') || '<p>수정 이력이 없습니다.</p>') : '')
+  }
+  function assessment() {
+    if (!rubric) return '<p>루브릭을 불러오는 중입니다.</p>'
+    return `<div class="split">
+      ${card('학급 평가 영역과 배점', form('rubric', rubric.map((item, i) => input(`label${i}`, `영역 ${i + 1}`, item.label, true) +
+        label('배점', `<input name="points${i}" type="number" min="1" max="100" value="${item.points}" required>`)).join(''), '학급 루브릭 저장'))}
+      ${card('학생 평가', `<form data-lms-form="assessment">${rubric.map((item, i) => `<fieldset><legend>${escape(item.label)} · ${item.points}점 배점</legend>
+        ${option(`level${i}`, '수준', [[4, '4점 · 매우 우수'], [3, '3점 · 우수'], [2, '2점 · 보통'], [1, '1점 · 보완 필요']], detail.assessment?.entries[i]?.level)}
+        ${area(`rationale${i}`, '평가 근거', detail.assessment?.entries[i]?.rationale, true)}</fieldset>`).join('')}
+        ${area('finalFeedback', '최종 피드백', detail.assessment?.finalFeedback)}
+        <div class="actions"><button class="button" type="submit" name="publish" value="false">평가 초안 저장</button>
+        <button class="button primary" type="submit" name="publish" value="true">평가 결과 공개</button></div></form>`)}</div>`
+  }
+  function exportButtons() {
+    return card('데이터 내보내기', `<div class="actions">${action('전체 학생 목록 CSV', 'export-roster')}
+      ${action('학습 진행 현황 CSV', 'export-progress')}${detail ? action('선택 학생 활동 CSV', 'export-stages') + action('A/B 실험 CSV', 'export-lab') +
+        action('피드백 CSV', 'export-feedback') + action('평가 CSV', 'export-assessment') + action('스타일 보드 열기', 'show-board') : ''}</div>`)
+  }
+  function display() {
+    if (!root.isConnected) return
+    let body = ''
+    if (loading) body = '<p role="status">Firestore에서 기록을 불러오는 중입니다.</p>'
+    else if (errorText && !groups.length) body = '<p>학습 관리 기록을 다시 불러오려면 페이지를 새로고침하세요.</p>'
+    else if (pane === 'students') body = accounts()
+    else if (!group) body = '<p>담당 학급이 없습니다. 학생 관리에서 학급을 먼저 만드세요.</p>'
+    else if (pane === 'overview') body = overview()
+    else {
+      const roster = projectTable(visibleStudents(), data.projects)
+      if (pane === 'gallery') body = `<div class="lms-gallery">${gallery.map(item => card(escape(item.studentCode), `${item.imageId ?
+        `<img class="asset" data-project="${escape(item.projectId)}" data-image="${escape(item.imageId)}" alt="제출한 스타일 보드의 작품" hidden>` : '<p>작품 이미지 미첨부</p>'}
+        ${action('학생 스타일 보드 열기', 'gallery-board', item.projectId)}`)).join('') || '<p>아직 최종 제출 작품이 없습니다.</p>'}</div>`
+      else if (!detail) body = (pane === 'export' ? exportButtons() : '<p>학생을 선택하면 학습 과정이 열립니다.</p>') + roster
+      else body = `${action('학생 목록으로 돌아가기', 'clear-record')}${selectedOverview()}${
+        pane === 'records' ? `<div class="actions lms-tabs" aria-label="학생별 학습 단계">${tabOptions.map(([key, name]) => action(name, 'stage', key)).join('')}</div>
+          ${stageView(detail, stage, compare)}${stage !== 'versions' ? action('학생에게 피드백 작성하기', 'new-feedback', stage) : ''}
+          ${stage === 'board' ? '' : detail.feedback.filter(item => item.stageId === stage).map(item => card('교사 피드백', `<strong>${escape(item.title)}</strong><p class="lms-prose">${escape(item.feedbackText)}</p>`)).join('')}` :
+        pane === 'feedback' ? feedbackView() : pane === 'assessment' ? assessment() : exportButtons()}`
+    }
+    root.innerHTML = `<div class="actions lms-tabs" aria-label="교사 관리 메뉴">${panes.map(([key, en, ko]) =>
+      `<button type="button" class="button${pane === key ? ' primary' : ''}" data-lms-action="pane" data-value="${key}" aria-pressed="${pane === key}"${loading ? ' disabled' : ''}>${en}<span>${ko}</span></button>`).join('')}</div>
+      ${controls()}${errorText ? `<p class="warning" role="alert">${escape(errorText)}</p>` : ''}${credentialsView()}${body}`
+    image(root, detail?.project.id)
+  }
+  async function refreshClass() {
+    data = group ? await api('classes.records', { classId: group }) : { students: [], projects: [] }
+    rubric = null
+  }
+  async function refreshDetail() {
+    if (detail) detail = await api('projects.detail', byProject())
+  }
+  async function openRecord(projectId) {
+    detail = await api('projects.detail', { projectId })
+    if (pane === 'overview' || pane === 'gallery') pane = 'records'
+    compare = null
+    editing = null
+    edits = null
+    if (pane === 'assessment') rubric = await api('rubric.get', { classId: group })
+  }
+  async function run(operation) {
+    if (loading) return
+    loading = true
+    errorText = ''
+    root.querySelectorAll('button, select').forEach(control => { control.disabled = true })
+    try { await operation() } catch (error) { errorText = error.message }
+    finally { loading = false; display() }
+  }
+  function exportData(command) {
+    if (command === 'export-roster') download('fit-students', ['학습자 코드', '학급', '학년', '활성', '등록'], data.students.map(s => [s.studentCode, data.group.name, s.grade, s.active, s.createdAt]))
+    if (command === 'export-progress') download('fit-progress', ['학습자 코드', '진행률', '단계', '상태', '마지막 접속'], data.projects.map(p => [p.studentCode, p.progress, stageName(p.currentStage), statusName(p.status), p.lastAccessAt]))
+    if (!detail) return
+    const code = detail.profile.studentCode
+    if (command === 'export-stages') download('fit-activities', ['학습자 코드', '단계', '학습 내용(JSON)'], Object.entries(detail.stageData).map(([stageId, payload]) => [code, stageName(stageId), JSON.stringify(payload)]))
+    if (command === 'export-lab') download('fit-ab', ['학습자 코드', '실험 시각', '조건 A', '조건 B', '통제 여부', '관찰', '해석'],
+      detail.draft.lab.history.map(v => [code, v.timestamp, JSON.stringify(v.a), JSON.stringify(v.b), v.comparison.controlled, v.observation?.observation, v.interpretation?.interpretation]))
+    if (command === 'export-feedback') download('fit-feedback', ['학습자 코드', '단계', '유형', '제목', '내용', '읽음', '응답'],
+      detail.feedback.map(f => [code, stageName(f.stageId), f.feedbackType, f.title, f.feedbackText, f.readAt, f.response?.reason]))
+    if (command === 'export-assessment') download('fit-assessment', ['학습자 코드', '평가 영역', '배점', '수준', '근거', '공개'],
+      (detail.assessment?.entries ?? []).map(v => [code, v.label, v.points, v.level, v.rationale, detail.assessment.published]))
+  }
+  root.addEventListener('click', event => {
+    const button = event.target.closest('[data-lms-action]')
+    if (!button) return
+    const { lmsAction: command, value } = button.dataset
+    if (command === 'print') {
+      void Promise.resolve(image(root, detail.project.id))
+        .then(() => Promise.all([...root.querySelectorAll('.lms-board-print img[src]')].map(img => img.decode().catch(() => {}))))
+        .then(() => { if (root.isConnected) window.print() })
+      return
+    }
+    if (command.startsWith('export-')) { exportData(command); return }
+    void run(async () => {
+      if (command === 'pane') {
+        pane = value
+        credentials = []
+        if (pane === 'assessment' && group) rubric = await api('rubric.get', { classId: group })
+        if (pane === 'gallery' && group) gallery = await api('classes.gallery', { classId: group })
+      }
+      if (command === 'record' || command === 'gallery-board') {
+        await openRecord(value)
+        stage = command === 'gallery-board' ? 'board' : 'brief'
+        if (stage === 'board') compare = await api('projects.version', { ...byProject(), version: String(detail.project.submissionVersion) })
+      }
+      if (command === 'show-board') { pane = 'records'; stage = 'board'; compare = null }
+      if (command === 'stage') { stage = value; compare = null }
+      if (command === 'clear-record') { detail = null; editing = null; compare = null; edits = null }
+      if (command === 'pin-close') credentials = []
+      if (['enable', 'disable', 'reset'].includes(command)) {
+        if (!window.confirm('선택한 학생 계정 설정을 변경할까요?')) return
+        const result = await api('students.manage', { uid: value, operation: command })
+        credentials = result.pin ? [result] : []
+        await refreshClass()
+      }
+      if (command === 'new-feedback') { pane = 'feedback'; feedbackStage = value; editing = null }
+      if (command === 'feedback-edit') editing = detail.feedback.find(item => item.id === value)
+      if (command === 'feedback-history') edits = await api('feedback.history', { ...byProject(), feedbackId: value })
+    })
+  })
+  root.addEventListener('change', event => {
+    if (event.target.name === 'classId') {
+      group = event.target.value
+      detail = null; compare = null; credentials = []; gallery = []; editing = null; edits = null
+      void run(async () => {
+        await refreshClass()
+        if (pane === 'gallery' && group) gallery = await api('classes.gallery', { classId: group })
+      })
+    }
+    if (event.target.name === 'record-project') void run(() => openRecord(event.target.value))
+  })
+  root.addEventListener('submit', event => {
+    event.preventDefault()
+    const target = event.target
+    const values = Object.fromEntries(new FormData(target, event.submitter))
+    void run(async () => {
+      switch (target.dataset.lmsForm) {
+        case 'search': search = values.query; filter = values.status; break
+        case 'class-create': {
+          const result = await api('classes.create', values)
+          groups = await api('classes.list'); group = result.id; detail = null; await refreshClass(); break
+        }
+        case 'student-register':
+        case 'student-batch': {
+          const students = target.dataset.lmsForm === 'student-register' ? [values] : values.students.split(/\r?\n/).filter(line => line.trim()).map(line => {
+            const [code, alias, gradeOrClass = '2', number = ''] = line.split(',').map(value => value.trim())
+            return { code, alias, grade: gradeOrClass === data.group?.name ? 2 : gradeOrClass, number }
+          })
+          credentials = (await api('students.register', { classId: group, students })).results
+          await refreshClass(); break
+        }
+        case 'version-compare':
+          compare = await Promise.all([values.before, values.after].map(version => api('projects.version', { ...byProject(), version })))
+          break
+        case 'feedback':
+          await api('feedback.write', { ...byProject(), ...values, feedbackId: editing?.id,
+            revisionRequested: values.revisionRequested === 'on', resubmitRequired: values.resubmitRequired === 'on' })
+          editing = null; edits = null; await refreshDetail(); await refreshClass()
+          notice('피드백을 전달했습니다.'); break
+        case 'rubric':
+          rubric = await api('rubric.save', { classId: group, rubric: rubric.map((_, i) => ({ label: values[`label${i}`], points: Number(values[`points${i}`]) })) }); break
+        case 'assessment':
+          await api('assessments.write', { ...byProject(), levels: rubric.map((_, i) => ({
+            level: Number(values[`level${i}`]), rationale: values[`rationale${i}`],
+          })), finalFeedback: values.finalFeedback, publish: values.publish === 'true' })
+          await refreshDetail(); await refreshClass()
+          rubric = await api('rubric.get', { classId: group })
+          notice(values.publish === 'true' ? '평가를 공개했습니다.' : '평가 초안을 저장했습니다.')
+          break
+      }
+    })
+  })
+  display()
+  void (async () => {
+    try { groups = await api('classes.list'); group = groups[0]?.id ?? ''; await refreshClass() }
+    catch (error) { errorText = error.message }
+    finally { loading = false; display() }
+  })()
+}
