@@ -1,5 +1,6 @@
 import { FieldValue } from 'firebase-admin/firestore'
 import { accessProject, assignedClass } from './accounts.mjs'
+import { isLocalImage } from '../../src/lms/imageRefs.js'
 import {
   asDraft, assetIds, cleanDraft, conflict, denied, editable, HttpError, id,
   samePayload, stagePayloads, stages, statusForSave, statusForSubmit,
@@ -77,13 +78,15 @@ async function readInbox(ref, actor, project) {
   const studentResponses = new Map(rows(responses).map(item => [item.id, item]))
   return {
     project: summary(project),
+    inboxVersion: project.inboxVersion ?? 0,
     feedback: rows(feedback).map(item => ({ ...item, response: studentResponses.get(item.id) ?? null })),
     assessment: actor.role === 'teacher' ? draftAssessment?.data() ?? assessment ?? null : assessment?.published ? assessment : null,
   }
 }
 
-export async function projectInbox(db, actor, projectId) {
+export async function projectInbox(db, actor, projectId, inboxVersion) {
   const { ref, project } = await accessProject(db, actor, projectId)
+  if (inboxVersion === (project.inboxVersion ?? 0)) return { project: summary(project), unchanged: true }
   return readInbox(ref, actor, project)
 }
 
@@ -144,23 +147,26 @@ export async function saveProject(db, actor, data, submit = false) {
     if (!Number.isInteger(data.expectedRevision) || data.expectedRevision !== project.revision) conflict()
     const draft = cleanDraft(data.draft, { ...project, id: ref.id }, profile, stageData(oldStages))
     const files = assetIds(draft)
-    const fileRefs = files.map(key => ref.collection('assets').doc(key))
+    if (submit && draft.completedSteps.length !== 7) throw new HttpError(400, '필수 학습 단계를 완료한 뒤 제출하세요.')
+    const payloads = stagePayloads(draft)
+    if (Buffer.byteLength(JSON.stringify(payloads)) > 600_000) throw new HttpError(413, '학습 기록이 너무 큽니다. 실험 기록 및 문장 길이를 확인하세요.')
+    const changedStages = oldStages.filter(doc => !samePayload(doc.data(), payloads[doc.id]))
+    if (!submit && !changedStages.length && draft.lastRoute === project.currentStage &&
+      JSON.stringify(draft.completedSteps) === JSON.stringify(project.completedStages)) {
+      return { revision: project.revision, status: project.status, submissionVersion: project.submissionVersion }
+    }
+    const fileRefs = files.filter(key => !isLocalImage(key)).map(key => ref.collection('assets').doc(key))
     if (fileRefs.length) {
       const images = await tx.getAll(...fileRefs)
       if (images.some(image => image.data()?.state !== 'ready')) throw new HttpError(400, '서버에 저장되지 않은 이미지가 포함되어 있습니다.')
     }
-    if (submit && draft.completedSteps.length !== 7) throw new HttpError(400, '필수 학습 단계를 완료한 뒤 제출하세요.')
-    const payloads = stagePayloads(draft)
-    if (Buffer.byteLength(JSON.stringify(payloads)) > 600_000) throw new HttpError(413, '학습 기록이 너무 큽니다. 실험 기록 및 문장 길이를 확인하세요.')
     const revision = project.revision + 1
     const submissionVersion = project.submissionVersion + (submit ? 1 : 0)
     const status = submit ? statusForSubmit(project.status, project.submissionVersion) : statusForSave(project.status)
-    for (const [index, stage] of stages.entries()) {
-      if (!samePayload(oldStages[index].data(), payloads[stage])) {
-        tx.set(oldStages[index].ref, {
-          payload: payloads[stage], createdAt: oldStages[index].data()?.createdAt ?? serverTime(), updatedAt: serverTime(),
-        })
-      }
+    for (const old of changedStages) {
+      tx.set(old.ref, {
+        payload: payloads[old.id], createdAt: old.data()?.createdAt ?? serverTime(), updatedAt: serverTime(),
+      })
     }
     let coverImageId = ''
     if (submit) {

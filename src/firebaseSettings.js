@@ -16,7 +16,7 @@ function isConfigured(value) {
 export function firebaseSettings(environment) {
   const config = Object.fromEntries(Object.entries(firebaseFields).map(([field, key]) => [field, environment[key]?.trim() ?? '']))
   const missing = Object.entries(firebaseFields)
-    .filter(([field]) => field !== 'measurementId' && !isConfigured(config[field]))
+    .filter(([field]) => !['storageBucket', 'measurementId'].includes(field) && !isConfigured(config[field]))
     .map(([, key]) => key)
   const preference = environment.VITE_TODAYS_FIT_GOOGLE_AUTH?.trim().toLowerCase()
   return { config, missing, enabled: preference !== 'false' && missing.length === 0 }

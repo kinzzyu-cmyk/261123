@@ -373,6 +373,7 @@ tbody td:last-child { font-weight: 760; color: #4d5140; }
 .lms-teacher button[disabled], .lms-login button[disabled], main [data-action][disabled] { opacity: .6; cursor: not-allowed; }
 .lms-board { min-width: 0; }
 @media print {
+  .asset-download { display: none !important; }
   :root { background: white; color: black; font-size: 8pt; line-height: 1.25; }
   .masthead, .rail, .steps, .toast, .skip, .board-actions, .demo-banner, .demo-task, .cloud-status, main > .page-head, main > details { display: none !important; }
   .lms-teacher .lms-tabs, .lms-teacher .lms-controls, .lms-teacher :is(button, form), .lms-teacher .lms-record-header { display: none !important; }

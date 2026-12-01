@@ -1,11 +1,10 @@
 import { cert, initializeApp } from 'firebase-admin/app'
 import { getAuth } from 'firebase-admin/auth'
 import { getFirestore } from 'firebase-admin/firestore'
-import { getStorage } from 'firebase-admin/storage'
-import { assignedClass, classesFor, createClass, identify, loginStudent, manageStudent, registerStudents } from '../lms/accounts.mjs'
+import { assignedClass, checkStudentCodes, classesFor, createClass, identify, loginStudent, manageStudent, registerStudents } from '../lms/accounts.mjs'
 import { defaultRubric, feedbackHistory, respondFeedback, saveRubric, writeAssessment, writeFeedback } from '../lms/feedback.mjs'
 import { classGallery, classRecords, listProjects, openProject, projectDetail, projectInbox, projectVersion, saveProject } from '../lms/projects.mjs'
-import { downloadAsset, removeAsset, uploadAsset } from '../lms/assets.mjs'
+import { downloadAsset, removeAsset, uploadAsset, optionalBucket } from '../lms/assets.mjs'
 import { HttpError, denied } from '../lms/model.mjs'
 
 let cached
@@ -13,15 +12,18 @@ function services() {
   if (cached) return cached
   const { FIT_FIREBASE_PROJECT_ID: projectId, FIT_FIREBASE_STORAGE_BUCKET: storageBucket,
     FIT_FIREBASE_SERVICE_ACCOUNT_JSON: serviceAccount, FIT_PIN_PEPPER: pepper } = process.env
-  if (!projectId || !storageBucket || !pepper || pepper.length < 32 || !serviceAccount) {
+  if (!projectId || !pepper || pepper.length < 32 || !serviceAccount) {
     throw new HttpError(503, '학교 학습 서버가 설정되지 않았습니다. 담당 교사에게 문의하세요.')
   }
   let credentials
   try { credentials = JSON.parse(serviceAccount) }
   catch { throw new HttpError(503, '학교 학습 서버의 Firebase 서비스 계정 JSON 설정을 확인해 주세요.') }
   if (credentials?.project_id !== projectId) throw new HttpError(503, 'Firebase 프로젝트 설정이 일치하지 않습니다.')
-  const app = initializeApp({ projectId, storageBucket, credential: cert(credentials) }, 'fit-admin')
-  cached = { db: getFirestore(app), auth: getAuth(app), bucket: getStorage(app).bucket(), pepper }
+  let credential
+  try { credential = cert(credentials) }
+  catch { throw new HttpError(503, '학교 학습 서버의 Firebase 서비스 계정 키 형식을 확인해 주세요.') }
+  const app = initializeApp({ projectId, credential }, 'fit-admin')
+  cached = { db: getFirestore(app), auth: getAuth(app), ...optionalBucket(app, storageBucket), pepper }
   return cached
 }
 
@@ -49,23 +51,26 @@ export function createHandler(getServices = services) {
     if (origin && origin !== url.origin) return json({ error: '이 사이트에서만 요청할 수 있습니다.' }, 403)
     const action = url.searchParams.get('action')
     try {
+      const authorization = request.headers.get('authorization')
+      if (action !== 'login' && !authorization?.match(/^Bearer \S+$/i)) throw new HttpError(401, '로그인이 필요합니다.')
       const deps = getServices()
       if (action === 'login') return json(await loginStudent(deps, await readData(request), context?.ip))
-      const actor = await identify(deps, request.headers.get('authorization'))
+      const actor = await identify(deps, authorization)
       const db = deps.db
       if (action === 'asset.upload') return json(await uploadAsset(deps, actor, Object.fromEntries(url.searchParams), request))
       const data = await readData(request)
       switch (action) {
-        case 'session': return json({ role: actor.role, uid: actor.uid, alias: actor.alias, studentCode: actor.studentCode })
+        case 'session': return json({ role: actor.role, uid: actor.uid, alias: actor.alias, studentCode: actor.studentCode, cloudImages: Boolean(deps.getBucket) })
         case 'classes.list': return json(await classesFor(db, actor))
         case 'classes.create': return json(await createClass(db, actor, data))
         case 'classes.records': return json(await classRecords(db, actor, data.classId))
         case 'classes.gallery': return json(await classGallery(db, actor, data.classId))
+        case 'students.check': return json(await checkStudentCodes(deps, actor, data))
         case 'students.register': return json(await registerStudents(deps, actor, data))
         case 'students.manage': return json(await manageStudent(deps, actor, data))
         case 'projects.open': return json(await openProject(db, actor, data))
         case 'projects.detail': return json(await projectDetail(db, actor, data.projectId))
-        case 'projects.inbox': return json(await projectInbox(db, actor, data.projectId))
+        case 'projects.inbox': return json(await projectInbox(db, actor, data.projectId, data.inboxVersion))
         case 'projects.list': return json(await listProjects(db, actor))
         case 'projects.save': return json(await saveProject(db, actor, data))
         case 'projects.submit': return json(await saveProject(db, actor, data, true))
@@ -88,7 +93,7 @@ export function createHandler(getServices = services) {
     } catch (error) {
       if (error instanceof HttpError) return json({ error: error.message }, error.status)
       // PIN, ID 토큰, 학생 입력 및 서비스 키는 로그에 남기지 않습니다.
-      console.error('fit-lms request failed', action, error.code ?? error.name)
+      console.error('fit-lms request failed', error.code ?? error.name)
       return json({ error: '서버 요청에 실패했습니다. 연결과 Firebase 설정을 확인하세요.' }, 503)
     }
   }

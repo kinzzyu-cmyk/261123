@@ -561,14 +561,37 @@ try {
     await fill('[data-lms-form="class-create"] [name="name"]', '브라우저 통합 검증 학급')
     await fill('[data-lms-form="class-create"] [name="prefix"]', 'UI' + Date.now().toString().slice(-8))
     await submitForm('class-create')
-    await until(() => query('[data-lms-form="student-register"] button:not(:disabled)'), '교사 개별 등록 폼')
+    await until(() => query('[data-lms-form="student-batch"] button:not(:disabled)'), '교사 일괄 등록 폼')
     const classId = await get('select[name="classId"]')
-    await fill('[data-lms-form="student-register"] [name="alias"]', 'UI 학습자')
-    await submitForm('student-register')
+    const suffix = Date.now().toString(36).slice(-2).toUpperCase()
+    const csv = `studentCode,displayName\nFIT-Q${suffix}A,UI 학습자 A\nFIT-Q${suffix}B,UI 학습자 B`
+    await fill('[data-lms-form="student-batch"] [name="students"]', csv)
+    await submitForm('student-batch')
     await until(() => query('.lms-credentials code'), '학교 서버 PIN 발급')
     const secrets = await page(() => [...document.querySelector('.lms-credentials li').children].map(el => el.textContent))
     const [code, pin] = secrets
-    assert.match(pin, /^\d{12}$/)
+    assert.ok(/^\d{12}$/.test(pin), '발급된 PIN 형식')
+    assert.ok(await page(async () => {
+      const createObjectURL = URL.createObjectURL
+      const linkClick = HTMLAnchorElement.prototype.click
+      let file, filename
+      try {
+        URL.createObjectURL = blob => { file = blob; return 'blob:test' }
+        HTMLAnchorElement.prototype.click = function () { filename = this.download }
+        document.querySelector('[data-lms-action="export-credentials"]').click()
+      } finally {
+        URL.createObjectURL = createObjectURL
+        HTMLAnchorElement.prototype.click = linkClick
+      }
+      const records = [...document.querySelectorAll('.lms-credentials li')].map(row => [...row.children].map(el => el.textContent))
+      const content = await file?.text() ?? ''
+      return filename === 'fit-initial-credentials.csv' && records.length === 2 &&
+        records.every(([studentCode, studentPin]) => content.includes(`"${studentCode}","${studentPin}"`))
+    }), '발급된 두 학생의 초기 로그인 정보 CSV')
+    await fill('[data-lms-form="student-batch"] [name="students"]', csv)
+    await submitForm('student-batch')
+    await until(() => findText('이미 발급된 학습자 코드'), '기존 코드 중복 표시')
+    assert.equal(await get('[data-lms-form="student-batch"] [name="students"]'), csv)
     await click('#lms-logout')
     await until(() => query('#lms-guest:not([hidden])'), '교사 로그아웃')
     await click('#lms-guest a[href="#student-login"]')
@@ -594,10 +617,13 @@ try {
     await call('Network.emulateNetworkConditions', { ...network, offline: true })
     await until(() => page(() => !navigator.onLine), '브라우저 오프라인 전환')
     await bind('brief.movement', '연결 복구 후 저장할 이동 조건')
-    await delay(1000)
-    assert.ok(await page(() => document.querySelector('#cloud-message').textContent.includes('인터넷 연결이 끊어졌습니다')))
+    await until(() => page(() => document.querySelector('#cloud-message').textContent.includes('인터넷 연결이 끊어졌습니다')), '오프라인 저장 대기 표시')
     await call('Network.emulateNetworkConditions', { ...network, offline: false })
     await until(() => page(() => document.querySelector('#cloud-message').textContent.includes('모든 변경사항이 저장되었습니다')), '네트워크 복구와 재저장')
+    await visit('first-fit')
+    await attach('#first-image')
+    await until(() => query('.asset-download[href^="blob:"][download$=".png"]'), '학생 브라우저 이미지 미리보기와 다운로드')
+    assert.ok(await findText('이미지 파일은 이 브라우저에 보관됩니다'))
     await click('#lms-logout')
     await until(() => query('#lms-guest:not([hidden])'), '학생 로그아웃')
     assert.equal(await findText(evidence), false)
@@ -613,6 +639,9 @@ try {
     await press('record')
     await until(() => findText(evidence), '교사 화면에서 학생 저장값 조회')
     assert.ok(await findText('연결 복구 후 저장할 이동 조건'))
+    await click('[data-lms-action="stage"][data-value="first-fit"]')
+    await until(() => findText('학생 브라우저에 보관된 이미지입니다'), '교사에게 로컬 이미지 별도 제출 안내')
+    assert.equal(await query('.asset-download'), false)
     await click('[data-lms-action="stage"][data-value="lab"]')
     await until(() => query('[data-lms-action="new-feedback"][data-value="lab"]'), 'FIT LAB 탭')
     await press('new-feedback')
@@ -629,6 +658,8 @@ try {
     await fill('#student-login-form [name="pin"]', pin)
     await click('#student-login-form [type="submit"]')
     await until(() => page(() => document.querySelector('#lms-feedback').textContent.includes('(1)')), '미확인 피드백 수 표시')
+    await visit('first-fit')
+    await until(() => query('.asset-download[href^="blob:"]'), '재로그인 후 학생 브라우저 이미지 복원')
     await click('#lms-feedback')
     await until(() => findText('재킷을 유지한 근거를 의뢰 조건에 연결해 보세요.'), '학생의 교사 피드백 열람')
     await press('feedback-open')

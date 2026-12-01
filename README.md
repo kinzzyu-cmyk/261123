@@ -50,10 +50,10 @@ npm.cmd run test:browser -- http://127.0.0.1:4177/
 
 ### Firebase 통합 검증
 
-Node.js 24와 Java 21 이상에서 에뮬레이터를 실행합니다. 테스트 프로젝트 ID `demo-todays-fit`은 운영 Firebase와 분리됩니다. [Firebase Emulator Suite](https://firebase.google.com/docs/emulator-suite/install_and_configure)
+Node.js 24와 Java 21 이상에서 에뮬레이터를 실행합니다. Windows에 Java가 없다면 Microsoft OpenJDK 21을 설치하고 새 PowerShell에서 `java -version`을 확인합니다. ZIP을 사용하는 경우 압축을 푼 JDK 디렉터리를 `JAVA_HOME`으로 지정하고 해당 `bin`을 `Path` 앞에 추가합니다. 테스트 프로젝트 ID `demo-todays-fit`은 운영 Firebase와 분리됩니다. [OpenJDK 21 다운로드](https://learn.microsoft.com/en-us/java/openjdk/download-major-urls) · [Firebase Emulator Suite](https://firebase.google.com/docs/emulator-suite/install_and_configure)
 
 ```powershell
-npm.cmd exec --yes --package firebase-tools -- firebase emulators:start --project demo-todays-fit --config firebase.lms-emulator.json --only auth,firestore,storage
+npm.cmd exec --yes --package firebase-tools -- firebase emulators:start --project demo-todays-fit --config firebase.lms-emulator.json --only auth,firestore
 ```
 
 별도 터미널에서 서버 함수·보안 규칙 테스트를 실행합니다.
@@ -61,11 +61,11 @@ npm.cmd exec --yes --package firebase-tools -- firebase emulators:start --projec
 ```powershell
 $env:FIREBASE_AUTH_EMULATOR_HOST = '127.0.0.1:9099'
 $env:FIRESTORE_EMULATOR_HOST = '127.0.0.1:8080'
-$env:FIREBASE_STORAGE_EMULATOR_HOST = '127.0.0.1:9199'
+Remove-Item Env:FIREBASE_STORAGE_EMULATOR_HOST -ErrorAction SilentlyContinue
 node tests/lms-emulator.mjs
 ```
 
-에뮬레이터를 켠 상태에서 `node tests/lms-browser-server.mjs`로 서버를 열고 브라우저 테스트의 세 번째 주소로 `http://127.0.0.1:4181/`을 지정할 수 있습니다. 이 검증은 같은 서버 함수와 Firebase SDK를 사용하며 Google 제공자는 에뮬레이터의 테스트 자격 증명을 사용합니다.
+Storage 사용 모드도 점검하려면 첫 명령을 `--only auth,firestore,storage`로 실행하고 별도 터미널에서 `$env:FIREBASE_STORAGE_EMULATOR_HOST = '127.0.0.1:9199'`를 지정한 뒤 같은 테스트를 실행합니다. 에뮬레이터를 켠 상태에서 `node tests/lms-browser-server.mjs`로 서버를 열고 브라우저 테스트의 세 번째 주소로 `http://127.0.0.1:4181/`을 지정하면 Storage 미설정 상태에서 LMS와 브라우저 이미지 보관을 확인할 수 있습니다. Google 로그인에는 에뮬레이터 계정을 사용합니다.
 
 ## 기존 구조와 변경 사항
 
@@ -77,9 +77,9 @@ node tests/lms-emulator.mjs
 
 ## 저장과 환경변수
 
-학생 로그인은 **방식 A**입니다. 담당 교사가 계정을 만들면 서버가 Firebase Auth UID를 학습자 코드와 연결하고 무작위 12자리 PIN을 발급합니다. PIN은 발급·재설정 시에 표시됩니다. Firestore에는 임의 솔트, 서버 비밀값을 적용한 HMAC, scrypt로 만든 검증값을 저장합니다. 로그인은 15분 동안 코드별 8회, IP별 90회로 제한합니다. 성공하면 서버가 Custom Token을 발급하고 Firebase ID 토큰으로 학습 서버에 접속합니다. 계정 비활성이나 PIN 재설정 때 인증 버전을 변경해 이전 LMS 세션을 차단합니다. [Firebase Custom Tokens](https://firebase.google.com/docs/auth/admin/create-custom-tokens)
+학생 로그인은 **방식 A**입니다. 담당 교사가 계정을 만들면 서버가 Firebase Auth UID를 학습자 코드와 연결하고 무작위 12자리 PIN을 발급합니다. PIN은 발급·재설정 시에만 표시되며 일반 학생 목록 CSV에는 포함되지 않습니다. Firestore에는 임의 솔트, 서버 비밀값을 적용한 HMAC, scrypt로 만든 검증값만 저장합니다. 로그인은 15분 동안 코드별 8회, IP별 90회로 제한합니다. 성공하면 서버가 Custom Token을 발급하고 Firebase ID 토큰으로 학습 서버에 접속합니다. 계정 비활성·활성은 Firebase Auth 상태와 Firestore 프로필을 함께 변경하며, 상태 변경이나 PIN 재설정 때 인증 버전을 변경하고 갱신 토큰을 폐기해 이전 LMS 세션을 차단합니다. [Firebase Custom Tokens](https://firebase.google.com/docs/auth/admin/create-custom-tokens)
 
-학생 입력은 850ms 후 저장합니다. 단계 이동, 비교 기록, 이미지 등록, 저장 버튼과 제출도 저장을 실행합니다. 성공 메시지는 서버 확인 뒤 표시됩니다. `revision`이 달라지면 쓰기를 중단하고 사용자의 확인을 받아 서버 기록을 다시 엽니다. 학습 초안과 이미지 캐시는 현재 탭 메모리, 인증은 탭 세션 저장소를 사용합니다. 로그아웃하면 학생 화면과 메모리를 초기화합니다. 공개 데모에는 별도 탭 메모리를 사용합니다.
+학생 입력은 마지막 변경 1.8초 후 저장합니다. 단계 이동, 저장 버튼, 제출에서는 즉시 저장할 수 있습니다. 같은 내용은 재전송을 생략하고 서버는 바뀐 단계와 진행 상태만 씁니다. `revision` 충돌 시 쓰기를 중단하고 사용자의 확인을 받아 서버 기록을 다시 엽니다. 로그아웃하면 학생 화면과 이미지 미리보기 캐시를 초기화합니다. 브라우저 보관 방식으로 첨부한 이미지 원본은 IndexedDB에 남습니다.
 
 | Firestore 경로 | 내용 |
 | --- | --- |
@@ -112,9 +112,13 @@ LMS 권한은 토큰의 제공자, 교사 승인 문서, 학급의 담당 UID를
 1. **Firestore Database → 데이터**에서 기존 `(default)` 데이터베이스를 확인합니다. 현재 서버는 기본 데이터베이스를 사용합니다. 이 프로젝트에서 Firestore를 처음 사용하는 경우에만 콘솔의 **데이터베이스 만들기**로 생성합니다.
 2. 배포 후 교사가 사용할 Google 계정으로 한 번 로그인합니다. 신규 교사에게 승인 안내가 표시되면 **Authentication → 사용자**에서 해당 Google 계정의 UID를 복사합니다.
 3. **Firestore Database → 데이터**에서 `todaysFitTeacherRoles` 컬렉션을 열거나 생성합니다. 문서 ID를 해당 UID와 정확히 맞추고 `active` 필드의 유형을 **boolean**, 값을 **true**로 추가합니다. 필요하면 `alias`를 문자열로 추가합니다. 교사는 앱에서 다시 로그인합니다.
-4. **TEACHER DASHBOARD → STUDENT MANAGEMENT**에서 학급을 생성하고 학생 계정을 발급합니다. `todaysFitUsers`, `todaysFitCredentials` 및 학습 기록은 앱에서 생성합니다. 공동 담당 교사를 지정할 때는 그 교사의 권한 문서도 승인한 후 해당 학급의 `teacherUids` 배열에 UID를 추가합니다.
+4. **TEACHER DASHBOARD → STUDENT MANAGEMENT**에서 학급을 생성하고 학생 계정을 발급합니다. `studentCode,displayName` 헤더의 CSV 또는 코드·별명·학년·학생 번호 형식으로 한 번에 최대 50명을 등록할 수 있습니다. 서버는 목록 내부 중복과 기존 `todaysFitCredentials` 코드를 먼저 확인하며, 충돌이 하나라도 있으면 기존 계정을 변경하지 않고 등록을 중단합니다. `todaysFitUsers`, `todaysFitCredentials` 및 학습 기록은 앱에서 생성합니다. 공동 담당 교사를 지정할 때는 그 교사의 권한 문서도 승인한 후 해당 학급의 `teacherUids` 배열에 UID를 추가합니다.
 
-### 3. Storage
+### 3. 학생 이미지 보관
+
+Spark에서는 `FIT_FIREBASE_STORAGE_BUCKET`을 비워 둡니다. JPG·PNG·WebP 파일(최대 3MB)은 학생 계정과 프로젝트별로 현재 브라우저에 보관됩니다. 같은 브라우저에서 다시 로그인해 미리보기, 개별 파일 다운로드, 보드 PDF 저장이 가능합니다. 다른 기기와 교사 화면에는 작품 설명, 이미지 식별자, 진행률 같은 학습 기록이 표시됩니다. 원본은 학교에서 승인한 과제 제출함이나 학교 계정의 제한 공유로 별도 제출합니다. 공용 PC에서는 파일 전달을 마친 뒤 사이트 데이터를 정리하세요. 사이트 데이터 삭제 시 브라우저에만 저장된 이미지가 사라집니다.
+
+아래 버킷 설정은 추후 Blaze에서 서버 이미지 보관을 사용할 경우에 진행합니다. 브라우저에 보관했던 파일은 자동 전송되지 않습니다.
 
 1. **Storage → 파일**에서 작품에 사용할 버킷 이름을 확인합니다. 이 프로젝트에서 Firebase Storage를 처음 사용하는 경우에만 **시작하기**로 버킷을 구성합니다. `FIT_FIREBASE_STORAGE_BUCKET`에는 `gs://`를 뺀 실제 버킷 이름을 입력합니다. 예를 들어 `example.firebasestorage.app` 형식입니다.
 2. 학습 작품은 업로드 시 `todays-fit/{uid}/{projectId}/works/{fileId}`에 저장됩니다. 서버 계정에 해당 버킷의 객체 조회·생성·삭제 권한을 부여합니다. 버킷의 IAM과 ACL에서 해당 경로가 공개되는지 확인합니다. 레거시와 버킷을 공유한다면 기존 파일 접근에 미치는 영향을 확인한 후 접근 정책을 변경합니다. [Cloud Storage 공개 접근 방지](https://docs.cloud.google.com/storage/docs/public-access-prevention)
@@ -129,19 +133,25 @@ LMS 권한은 토큰의 제공자, 교사 승인 문서, 학급의 담당 UID를
 
 | 범위 | 변수 | 값 |
 | --- | --- | --- |
-| Builds | `VITE_FIREBASE_API_KEY`, `VITE_FIREBASE_AUTH_DOMAIN`, `VITE_FIREBASE_PROJECT_ID`, `VITE_FIREBASE_STORAGE_BUCKET`, `VITE_FIREBASE_MESSAGING_SENDER_ID`, `VITE_FIREBASE_APP_ID` | 같은 Firebase 웹 앱의 SDK 설정 |
-| Builds · 선택 | `VITE_FIREBASE_MEASUREMENT_ID`, `VITE_TODAYS_FIT_GOOGLE_AUTH` | 측정 ID, 또는 기본 `auto` |
-| Functions | `FIT_FIREBASE_PROJECT_ID`, `FIT_FIREBASE_STORAGE_BUCKET` | 대상 프로젝트 ID와 작품 버킷 이름 |
+| Builds | `VITE_FIREBASE_API_KEY`, `VITE_FIREBASE_AUTH_DOMAIN`, `VITE_FIREBASE_PROJECT_ID`, `VITE_FIREBASE_MESSAGING_SENDER_ID`, `VITE_FIREBASE_APP_ID` | 같은 Firebase 웹 앱의 SDK 설정 |
+| Builds · 선택 | `VITE_FIREBASE_MEASUREMENT_ID`, `VITE_TODAYS_FIT_GOOGLE_AUTH`, `VITE_FIREBASE_STORAGE_BUCKET` | 측정 ID, 로그인 기본 `auto`, 기존 마음돌보기 버킷 |
+| Functions | `FIT_FIREBASE_PROJECT_ID` | 대상 프로젝트 ID |
+| Functions · 선택 | `FIT_FIREBASE_STORAGE_BUCKET` | Blaze에서 LMS 서버 이미지 보관을 사용할 경우 실제 버킷 이름 |
 | Functions · 비밀 | `FIT_FIREBASE_SERVICE_ACCOUNT_JSON`, `FIT_PIN_PEPPER` | 서비스 계정 JSON 전체와 무작위 비밀값 |
 
 4. GitHub 브랜치를 Netlify에 연결하고 다시 배포합니다. `netlify.toml`의 빌드 명령은 `npm run build`, 게시 폴더는 `dist`, 함수 폴더는 `netlify/functions`입니다. Netlify의 Functions 목록에서 `fit-lms` 배포를 확인합니다. [Netlify Functions 설정](https://docs.netlify.com/build/functions/configuration/)
 
+`FIT_FIREBASE_SERVICE_ACCOUNT_JSON`에는 내려받은 서비스 계정 JSON의 전체 객체 텍스트를 붙여 넣습니다. 첫 글자는 `{`, 마지막 글자는 `}`이며, `private_key` 문자열 안의 줄바꿈 이스케이프(\n)를 유지합니다. `project_id`는 `FIT_FIREBASE_PROJECT_ID`와 일치해야 합니다. 두 비밀 환경변수는 Production과 **Contains secret values**로 설정합니다. Builds까지 포함되는 요금제에서는 운영 브랜치에 검토한 소스만 병합하고 Netlify 비밀 스캔을 켜 둡니다. [Netlify Secrets Controller](https://docs.netlify.com/build/environment-variables/secrets-controller/)
+
+운영 함수가 HTTP 502와 함께 `jwks-rsa` 및 `jose`의 `ERR_REQUIRE_ESM`을 반환하면 Netlify Production 환경변수에 `NODE_OPTIONS=--experimental-require-module`을 설정합니다. 기존 옵션이 있으면 공백으로 구분해 추가합니다. 함수 런타임을 따로 지정했다면 `AWS_LAMBDA_JS_RUNTIME`이 `nodejs24.x`인지 확인합니다. 승인 후 재배포한 뒤 미인증 세션 요청이 HTTP 401을 반환하는지 확인합니다. [AWS Lambda Node.js 옵션](https://docs.aws.amazon.com/lambda/latest/dg/lambda-nodejs.html#nodejs-experimental-features) · [Netlify 함수 런타임](https://docs.netlify.com/build/functions/configuration/#nodejs-version-for-runtime)
+
 ### 5. Security Rules
 
-1. 기존 **Firestore Database → 규칙**, **Storage → 규칙**의 게시본을 각각 백업합니다. 운영 규칙 전체를 로컬 템플릿으로 교체하면 기존 경로에 영향이 생길 수 있으므로 LMS 부분만 병합합니다.
-2. [Firestore 템플릿](firebase/firestore.todays-fit.rules)의 `fit…` 함수와 `todaysFit…` 경로의 `match` 블록을 기존 `match /databases/{database}/documents` 안에 합칩니다. 기존 `studentActivities` 등 서비스별 블록을 보존합니다.
-3. [Storage 템플릿](firebase/storage.todays-fit.rules)의 `todays-fit` 블록을 기존 `match /b/{bucket}/o` 안에 합칩니다. 작품 요청은 서버가 학생 본인 또는 담당 교사 권한을 확인합니다. 기존 `student-drawings` 블록을 보존합니다.
-4. 현재 규칙의 재귀 와일드카드와 넓은 `allow`가 LMS 경로와 겹치는지 점검합니다. 일치하는 규칙 중 하나가 허용하면 다른 거부 규칙을 추가해도 접근을 막을 수 없습니다. 병합본은 테스트 환경에서 학생 본인, 다른 학생, 담당 교사, 미승인 계정과 기존 경로를 확인한 뒤 게시합니다. `firebase.lms-emulator.json`은 로컬 검증 전용입니다. [Firestore 규칙의 중첩](https://firebase.google.com/docs/firestore/security/rules-structure) · [Storage 규칙 언어](https://firebase.google.com/docs/rules/rules-language)
+1. Firebase 콘솔에서 프로젝트 ID와 `(default)` 데이터베이스를 확인합니다. **Firestore Database → 규칙**에서 현재 게시본 전체를 날짜와 함께 로컬에 백업합니다.
+2. 현재 게시본이 테스트 모드의 전체 허용 규칙뿐이라면 편집기 전체를 [운영 후보 규칙](firebase/firestore.todays-fit.rules)으로 교체합니다. 일치하는 블록 중 하나라도 허용하면 요청이 통과하므로 기존 전체 허용 블록을 제거해야 합니다. `firebase.lms-emulator.json`은 같은 파일을 읽는 로컬 검증 설정입니다. [Firestore 규칙의 중첩](https://firebase.google.com/docs/firestore/security/rules-structure)
+3. TODAY’S FIT 교사를 승인할 때 `todaysFitTeacherRoles/{Google 로그인 UID}`에 불리언 `active: true`를 등록합니다. 교사가 생성한 학급에는 해당 교사 UID가 자동으로 추가됩니다. 마음돌보기 대시보드를 쓰는 경우에는 기존 UI의 `VITE_FIREBASE_ADMIN_UIDS`에 있는 승인된 관리자 UID를 `legacyTeacherRoles/{UID}`에도 불리언 `active: true`로 등록합니다. 이 관리자는 학급 정보가 없는 레거시 컬렉션을 조회·삭제할 수 있습니다. 두 승인 문서는 Firebase 콘솔 또는 승인된 운영자 경로에서 관리합니다.
+4. 권한 검토와 로컬 통합 검증 후 **게시**합니다. 규칙 플레이그라운드에서 미인증 읽기·쓰기 거부를 확인하고, 가상 학급으로 학생 본인·다른 학생·담당/미담당 교사 동작을 점검합니다. 실제 메인 앱 쓰기는 Admin SDK가 Firestore 규칙을 우회하므로 앱에서 별도로 검증합니다. [Firestore 규칙 시작하기](https://firebase.google.com/docs/firestore/security/get-started)
+5. Spark에서는 Storage 규칙을 게시할 필요가 없습니다. 레거시 `student-drawings`의 파일 업로드·열람과 삭제는 별도 Storage 설정이 있는 경우에만 가능합니다. Blaze에서 TODAY’S FIT 서버 이미지를 활성화할 때는 [Storage 템플릿](firebase/storage.todays-fit.rules)의 `todays-fit` 블록을 기존 규칙의 `match /b/{bucket}/o` 안에 병합하고 기존 `student-drawings` 규칙을 유지합니다.
 
 ### 6. 배포 후 로그인 확인
 
@@ -150,7 +160,28 @@ LMS 권한은 토큰의 제공자, 교사 승인 문서, 학급의 담당 UID를
 3. 별도 브라우저 창에서 발급한 학습자 코드와 12자리 PIN으로 로그인합니다. 상단 코드, DESIGN BRIEF 진입, 저장 후 다시 로그인했을 때 이어지는 기록을 확인합니다.
 4. 미승인 Google 계정에서 교사 승인 안내가 표시되는지 확인합니다. 학생 로그인에서 **학습 서버 함수를 찾을 수 없습니다**가 뜨면 접속 주소와 Netlify Functions 배포 여부를, **Firebase 프로젝트가 다릅니다**가 뜨면 Builds와 Functions의 프로젝트를 먼저 확인합니다.
 
-Cloud Storage for Firebase는 Blaze 결제 연결이 필요합니다. Firestore 읽기·쓰기, 파일 저장량, 다운로드 및 Netlify 함수 요청에 따라 비용이 달라집니다. 30명이 3MiB 작품을 5개씩 올리면 약 450MiB를 저장하며 학생·교사가 각 1회 전부 읽으면 약 900MiB의 전송이 발생합니다. 로그인된 학생의 활성 탭은 60초마다 새 피드백을 확인합니다. 출시 전에 실제 지역 단가와 예산 알림을 확인합니다. [Firebase Storage 결제 요구사항](https://firebase.google.com/docs/storage/faq-and-troubleshooting) · [Firestore 과금](https://firebase.google.com/docs/firestore/pricing)
+수업 전에는 승인된 테스트 학급에서 다음 순서로 확인합니다.
+
+1. **학생 관리**에서 학급 이름과 영문·숫자 학급 코드(예: `TEST2026`)를 입력합니다. 학급을 선택하면 **선택한 학급 ID**가 표시됩니다. 같은 값은 Firestore `todaysFitClasses`의 문서 ID이며 환경변수는 필요하지 않습니다.
+2. `studentCode,displayName` 헤더 아래에 실제 명단과 겹치지 않는 가상 코드 두 개와 별명을 넣어 등록합니다. 같은 코드를 한 번 더 입력했을 때 중복으로 표시되는지 확인합니다. 교사 화면에서 발급된 테스트 PIN을 확인하고, **초기 로그인 정보 CSV**를 다운로드합니다. 이 CSV에는 평문 PIN이 있으므로 교사만 보관하고 학생에게는 각자의 PIN만 전달합니다. 배부가 끝나면 파일을 삭제합니다.
+3. 학생 A로 의뢰 조건을 기록하고 첫 코디와 사전 예측을 저장합니다. TPO·날씨·활동을 설정해 추천을 생성합니다. A/B에서 걷기 시간을 바꾸고 실험을 저장한 뒤 재설계와 최종 스타일 보드를 제출합니다. 로그아웃 후 다시 로그인해 **이전 학습 이어하기**로 입력과 진행률이 복원되는지 확인합니다. 학생 B의 창에는 A의 기록이 표시되지 않아야 합니다.
+4. 교사로 돌아와 **학습 과정**에서 A의 기록을 열어 피드백을 작성하고 **수정 요청**과 **재제출 필요**를 선택합니다. 학생 A의 창에서 피드백을 확인하고 보완·재제출합니다. 교사는 제출 버전 1·2를 비교하고 평가를 공개한 뒤, 학생이 공개 평가를 볼 수 있는지 확인합니다.
+5. 교사 화면의 **CSV 내보내기**에서 학생 명단, 진행 현황과 선택 학생 활동이 내려받아지며 PIN이 없는지 확인합니다. 테스트 계정을 비활성화하면 로그인과 기존 세션이 차단되어야 합니다. 활성화한 뒤 PIN을 재설정하고, 새 PIN이 동작하며 이전 PIN은 거부되는지 확인합니다.
+
+### 7. Spark 수업 사용량 예시
+
+학생 40명, 활성 탭 1개씩, 45분 수업 1회, 학생당 변경 저장 20회와 제출 1회, 교사 학급 현황 6회 조회 및 소수의 피드백·평가를 가정합니다.
+
+| 작업 | 문서 읽기 추정 | 문서 쓰기 추정 |
+| --- | ---: | ---: |
+| 로그인과 프로젝트 열기 | 약 880 | 최대 160 |
+| 변경 저장 800회 | 약 8,800 | 약 1,880–2,640 |
+| 제출 40회 | 약 440 | 약 80–160 |
+| 피드백 변경 없는 확인 600회 | 약 1,200 | 0 |
+| 교사 현황 6회와 일부 피드백·평가 | 약 600–1,000 | 약 50–250 |
+| 합계 | 약 12,000–12,400 | 약 2,200–3,300 |
+
+40명 신규 발급은 별도이며, 사전 검사와 서버 재검사에서 코드 문서를 읽고 학생마다 Auth UID 1개와 Firestore 문서 2개를 생성합니다. 보이는 탭에서 약 3분마다 피드백을 확인하며 변경이 없으면 문서 목록을 다시 읽는 작업을 생략합니다. 교사는 **학급 현황 새로고침**으로 다른 학생의 최신 상태를 확인합니다. 위 수치는 재시도, 기존 앱 사용량, 더 많은 프로젝트와 피드백에 따라 달라집니다. 무료 Firestore 한도는 프로젝트당 하루 읽기 50,000회와 쓰기 20,000회, 저장 1 GiB이며 Netlify 함수 사용량은 별도입니다. [Firestore 한도](https://firebase.google.com/docs/firestore/quotas)
 
 ## 기말 요구사항 구현 체크리스트
 

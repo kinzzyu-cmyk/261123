@@ -9,6 +9,7 @@ import {
 } from './fitViews.js'
 import { finalBoardGaps, firstDesignFields, historyView, outfitComparison, presentationOutline, recommendationBase, styleBoard, teacherEvidence } from './portfolio.js'
 import { createDraftSaver } from './lms/draftSaver.js'
+import { isLocalImage } from './lms/imageRefs.js'
 import { loginPanel, mountStudent, mountTeacher, statusName } from './lms/views.js'
 
 const demoMode = new URLSearchParams(location.search).get('demo') === '1'
@@ -45,6 +46,8 @@ let authEpoch = 0
 const canRecommend = () => current().completedSteps.includes('first-fit')
 const canReviewLocal = () => localPractice && !demoMode && (accountRole === 'local' || accountRole === 'admin')
 const studentActive = () => session?.role === 'student' && Boolean(detail)
+const localImageKey = (projectId, id) => `lms:${session.uid}:${projectId}:${id}`
+const localImageNotice = '<p class="notice">이미지 파일은 이 브라우저에 보관됩니다. 학습 기록과 진행률은 서버에 저장됩니다. 교사에게 이미지를 전달하려면 파일 또는 보드 PDF를 내려받아 학교에서 정한 방식으로 제출하세요.</p>'
 const editable = () => !managed || studentActive() && ['not_started', 'in_progress', 'revision_requested'].includes(detail.project.status)
 const encodePath = path => `data-path="${path}"`
 
@@ -333,16 +336,36 @@ async function hydrateImages(root = content, projectId = detail?.project.id) {
     const { image: id } = img.dataset
     const ownerProject = img.dataset.project || projectId
     const key = managed ? `${ownerProject}:${id}` : id
+    const local = managed && isLocalImage(id)
+    const unavailable = managed && ((!local && session?.cloudImages === false) || (local && !studentActive()))
+    if (unavailable) {
+      img.replaceWith(Object.assign(document.createElement('p'), {
+        textContent: local ? '학생 브라우저에 보관된 이미지입니다. 학생에게 별도 제출을 요청하세요.' : '학교 서버의 이미지 보관이 꺼져 있습니다.',
+      }))
+      return
+    }
     try {
       if (!assetUrls.has(key)) {
-        const result = managed ? lms.request('asset.get', { projectId: ownerProject, fileId: id }) : fetchImage(id)
-        const promise = result.then(blob => blob ? URL.createObjectURL(blob) : '')
+        const result = local ? getImage(localImageKey(ownerProject, id))
+          : managed ? lms.request('asset.get', { projectId: ownerProject, fileId: id }) : fetchImage(id)
+        const promise = result.then(blob => blob ? {
+          url: URL.createObjectURL(blob), extension: { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' }[blob.type] ?? 'img',
+        } : null)
         assetUrls.set(key, promise)
       }
-      const url = await assetUrls.get(key)
-      if (url && img.isConnected) {
-        img.src = url
+      const image = await assetUrls.get(key)
+      if (img.src) return
+      if (image && img.isConnected) {
+        img.src = image.url
         img.hidden = false
+        if (managed) {
+          const link = Object.assign(document.createElement('a'), {
+            className: 'asset-download', href: image.url, download: `오늘의핏-${id.slice(-8)}.${image.extension}`,
+            textContent: '이미지 다운로드',
+          })
+          link.setAttribute('aria-label', `${img.alt} 다운로드`)
+          img.after(link)
+        }
       } else if (img.isConnected) {
         img.replaceWith(Object.assign(document.createElement('p'), { textContent: '이 브라우저에서 이미지 파일을 찾을 수 없습니다.' }))
       }
@@ -412,7 +435,7 @@ function renderManaged() {
     return true
   }
   if (['my-record', 'feedback'].includes(route)) {
-    content.innerHTML = `<h1>${route === 'feedback' ? '선생님의 피드백' : '나의 학습 기록'}</h1><div id="lms-view" data-kind="${route === 'my-record' ? 'records' : 'feedback'}"></div>`
+    content.innerHTML = `<h1>${route === 'feedback' ? '선생님의 피드백' : '나의 학습 기록'}</h1>${route === 'feedback' && session.cloudImages === false ? localImageNotice : ''}<div id="lms-view" data-kind="${route === 'my-record' ? 'records' : 'feedback'}"></div>`
     mountStudent(content.querySelector('#lms-view'), {
       detail, api: lms.request, openProject, refresh: refreshFeedback, upload: storeImage, image: hydrateImages, notice: message,
     })
@@ -426,6 +449,9 @@ function render() {
   if (managed && renderManaged()) { updateProgress(); return }
   content.innerHTML = views[route]()
   if (managed && studentActive() && mainSteps.includes(route)) {
+    if (session.cloudImages === false && ['first-fit', 'studio', 'board'].includes(route)) {
+      content.querySelector('.page-head')?.insertAdjacentHTML('afterend', localImageNotice)
+    }
     if (detail.project.status === 'revision_requested') content.querySelector('.page-head')?.insertAdjacentHTML('afterend',
       '<p class="notice">선생님의 피드백을 확인하고 디자인을 수정해 보세요. <a href="#feedback">선생님의 피드백</a></p>')
     if (!editable()) {
@@ -535,7 +561,7 @@ function updateOutfits() {
 
 function clearImageCache() {
   for (const result of assetUrls.values()) {
-    void result.then(url => { if (url) URL.revokeObjectURL(url) }).catch(() => {})
+    void result.then(image => { if (image) URL.revokeObjectURL(image.url) }).catch(() => {})
   }
   assetUrls.clear()
 }
@@ -562,21 +588,30 @@ async function storeImage(file) {
   const id = createId()
   if (managed) {
     if (ownerEpoch !== authEpoch || detail?.project.id !== project || !editable()) throw new Error('현재 프로젝트에서 이미지를 다시 선택하세요.')
-    try {
-      const result = await lms.upload({ projectId: project, fileId: id }, file, percent => {
-        if (ownerEpoch === authEpoch && detail?.project.id === project) updateCloudStatus(`이미지 업로드 ${percent}%`)
-      })
-      return result.imageId
-    } finally {
-      if (ownerEpoch === authEpoch && detail?.project.id === project) updateCloudStatus()
+    if (session.cloudImages !== false) {
+      try {
+        const result = await lms.upload({ projectId: project, fileId: id }, file, percent => {
+          if (ownerEpoch === authEpoch && detail?.project.id === project) updateCloudStatus(`이미지 업로드 ${percent}%`)
+        })
+        return result.imageId
+      } catch (error) {
+        if (![501, 503].includes(error.status)) throw error
+      } finally {
+        if (ownerEpoch === authEpoch && detail?.project.id === project) updateCloudStatus()
+      }
     }
+    if (ownerEpoch !== authEpoch || detail?.project.id !== project || !editable()) throw new Error('현재 프로젝트에서 이미지를 다시 선택하세요.')
+    const localId = 'local-' + id
+    await putImage(localImageKey(project, localId), file)
+    message('이미지를 이 브라우저에 보관했습니다. 교사에게는 파일을 별도로 제출하세요.')
+    return localId
   }
   await saveImage(id, file)
   return id
 }
 
 function clearUnusedImage(fileId) {
-  if (!managed || !fileId || !studentActive()) return
+  if (!managed || !fileId || isLocalImage(fileId) || session?.cloudImages === false || !studentActive()) return
   const queue = saver
   const projectId = detail.project.id
   void queue.flush().then(async () => {
@@ -584,7 +619,7 @@ function clearUnusedImage(fileId) {
     const result = await lms.request('asset.remove', { projectId, fileId })
     if (!result.removed) return
     const key = `${projectId}:${fileId}`
-    void assetUrls.get(key)?.then(url => URL.revokeObjectURL(url)).catch(() => {})
+    void assetUrls.get(key)?.then(image => { if (image) URL.revokeObjectURL(image.url) }).catch(() => {})
     assetUrls.delete(key)
   }).catch(() => { if (queue === saver && saveState === 'saved') message('작품 기록은 저장되었으나 이미지 파일을 정리하지 못했습니다.') })
 }
@@ -918,10 +953,12 @@ function adoptProject(next) {
   clearImageCache()
   detail = next
   workspace.active = next.draft
+  lastFeedbackCheck = Date.now()
   saveState = 'idle'
   lastSaved = next.project.updatedAt ? localTime(next.project.updatedAt) : ''
   saver = createDraftSaver({
     revision: next.project.revision,
+    initial: next.draft,
     read: current,
     write: (draft, expectedRevision) => {
       if (!navigator.onLine) throw new Error('인터넷 연결이 끊어졌습니다.')
@@ -965,16 +1002,24 @@ async function openProject(projectId, newProject = false, discard = false) {
 }
 
 let refreshing = false
+let lastFeedbackCheck = 0
 async function refreshFeedback(rerender = true) {
   if (!studentActive() || refreshing || document.hidden) return
+  if (!rerender && Date.now() - lastFeedbackCheck < 180000) return
   refreshing = true
   const queue = saver
   const previous = detail.project.status
   try {
-    const fresh = await lms.request('projects.inbox', { projectId: detail.project.id })
+    const fresh = await lms.request('projects.inbox', {
+      projectId: detail.project.id, ...(rerender ? {} : { inboxVersion: detail.inboxVersion }),
+    })
     if (queue !== saver) return
-    detail.feedback = fresh.feedback
-    detail.assessment = fresh.assessment
+    lastFeedbackCheck = Date.now()
+    if (!fresh.unchanged) {
+      detail.feedback = fresh.feedback
+      detail.assessment = fresh.assessment
+      detail.inboxVersion = fresh.inboxVersion
+    }
     if (previous !== fresh.project.status && !queue.dirty && !submitting) {
       if (queue.revision !== fresh.project.revision) {
         saveState = 'conflict'
@@ -1034,6 +1079,7 @@ function clearAccount() {
   lastSaved = ''
   opening = false
   submitting = false
+  lastFeedbackCheck = 0
   clearImageCache()
   clearTimeout(toastTimer)
   document.querySelector('#status').textContent = ''
@@ -1085,7 +1131,7 @@ async function enableLms() {
       if (saver?.dirty) { event.preventDefault(); event.returnValue = '' }
     })
     window.addEventListener('focus', () => { void refreshFeedback(false) })
-    setInterval(() => { void refreshFeedback(false) }, 60000)
+    setInterval(() => { void refreshFeedback(false) }, 180000)
   } catch {
     lmsState = 'unconfigured'
     render()

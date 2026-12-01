@@ -1,12 +1,13 @@
 // The queue keeps at most one server write in flight and never advances the
 // accepted revision without a successful server response.
-export function createDraftSaver({ revision, read, write, report, delay = 850 }) {
+export function createDraftSaver({ revision, initial, read, write, report, delay = 1800 }) {
   let next = 0
   let acknowledged = 0
   let timer
   let pending
   let stopped = false
   let blocked = null
+  let savedSnapshot = initial === undefined ? undefined : JSON.stringify(initial)
 
   function flush() {
     clearTimeout(timer)
@@ -19,11 +20,18 @@ export function createDraftSaver({ revision, read, write, report, delay = 850 })
         const sent = next
         try {
           const snapshot = structuredClone(read())
+          const serialized = JSON.stringify(snapshot)
+          if (serialized === savedSnapshot) {
+            acknowledged = sent
+            report('saved', { revision })
+            continue
+          }
           report('saving')
           const result = await write(snapshot, revision)
           if (stopped) return
           revision = result.revision
           acknowledged = sent
+          savedSnapshot = serialized
           report('saved', result)
         } catch (error) {
           if (!stopped) {
@@ -40,6 +48,7 @@ export function createDraftSaver({ revision, read, write, report, delay = 850 })
   return {
     enqueue(immediate = false) {
       if (stopped) return
+      if (next === acknowledged && savedSnapshot !== undefined && JSON.stringify(read()) === savedSnapshot) return
       ++next
       clearTimeout(timer)
       if (blocked) return

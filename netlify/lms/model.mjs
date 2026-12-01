@@ -3,6 +3,7 @@ import { createProject } from '../../src/projectStore.js'
 import { labEvidence, saveLabSnapshot } from '../../src/fitLab.js'
 import { normalizeConditions, recommendLooks, RECOMMENDATION_RULE_VERSION } from '../../src/recommendation.js'
 import { finalBoardGaps } from '../../src/portfolio.js'
+import { isLocalImage } from '../../src/lms/imageRefs.js'
 import { modifiedLook, slots } from '../../src/fitViews.js'
 
 export class HttpError extends Error {
@@ -23,11 +24,12 @@ export function id(value) {
   if (typeof value !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(value)) invalid('기록 식별자가 올바르지 않습니다.')
   return value
 }
-export function imageId(value) {
+export function cloudImageId(value) {
   if (value === '') return ''
   if (typeof value !== 'string' || !/^[a-f0-9]{32}$/.test(value)) invalid('이미지 식별자가 올바르지 않습니다.')
   return value
 }
+export const imageId = value => isLocalImage(value) ? value : cloudImageId(value)
 export function boundedArray(value, maximum) {
   if (!Array.isArray(value) || value.length > maximum) invalid(`한 번에 최대 ${maximum}개까지 처리할 수 있습니다.`)
   return value

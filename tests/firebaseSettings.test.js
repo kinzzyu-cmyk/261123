@@ -15,6 +15,7 @@ test('기존 Firebase 설정만 있는 환경에서 로그인을 활성화한다
   assert.equal(firebaseSettings(valid).enabled, true)
   assert.deepEqual(firebaseSettings(valid).missing, [])
   assert.equal(firebaseSettings({ ...valid, VITE_TODAYS_FIT_GOOGLE_AUTH: 'false' }).enabled, false)
+  assert.equal(firebaseSettings({ ...valid, VITE_FIREBASE_STORAGE_BUCKET: '' }).enabled, true)
 })
 
 test('빈 값과 예시 환경변수는 로그인 기능을 활성화하지 않는다', () => {

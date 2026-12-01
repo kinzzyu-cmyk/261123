@@ -1,12 +1,51 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    function fitGoogle() {
-      return request.auth != null && request.auth.token.firebase.sign_in_provider == 'google.com';
+    function signedInWith(provider) {
+      return request.auth != null && request.auth.token.firebase.sign_in_provider == provider;
     }
+
+    function legacyAdmin() {
+      return signedInWith('google.com')
+        && get(/databases/$(database)/documents/legacyTeacherRoles/$(request.auth.uid)).data.active == true;
+    }
+
+    function legacySubmission(activityId) {
+      let activity = request.resource.data;
+      return activity.keys().hasOnly([
+          'user', 'conversation', 'turnCount', 'chatbotModel', 'timing', 'drawing', 'status', 'createdAt'
+        ])
+        && activity.user.keys().hasOnly(['uid', 'name', 'email'])
+        && activity.user.uid == request.auth.uid
+        && activity.user.name is string
+        && activity.user.email == request.auth.token.get('email', '')
+        && activity.conversation is list
+        && activity.turnCount is int && activity.turnCount >= 0
+        && activity.chatbotModel is string
+        && activity.timing is map
+        && activity.drawing.keys().hasOnly(['storagePath', 'format', 'contentType', 'byteSize', 'width', 'height'])
+        && activity.drawing.storagePath == 'student-drawings/' + request.auth.uid + '/' + activityId + '.png'
+        && activity.drawing.format == 'png'
+        && activity.drawing.contentType == 'image/png'
+        && activity.drawing.byteSize is int && activity.drawing.byteSize > 0
+        && activity.drawing.width is int && activity.drawing.width > 0
+        && activity.drawing.height is int && activity.drawing.height > 0
+        && activity.status == 'submitted'
+        && activity.createdAt == request.time;
+    }
+
+    match /studentActivities/{activityId} {
+      allow get: if (signedInWith('google.com') && resource.data.user.uid == request.auth.uid)
+        || legacyAdmin();
+      allow list, delete: if legacyAdmin();
+      allow create: if signedInWith('google.com') && legacySubmission(activityId);
+      allow update: if false;
+    }
+    match /legacyTeacherRoles/{uid} { allow read, write: if false; }
+
     function fitStudent(uid, classId) {
-      return request.auth != null && request.auth.uid == uid
-        && request.auth.token.firebase.sign_in_provider == 'custom'
+      return signedInWith('custom') && request.auth.uid == uid
+        && request.auth.token.fitVersion is int && request.auth.token.fitVersion > 0
         && fitStudentProfile(uid, classId);
     }
     function fitStudentProfile(uid, classId) {
@@ -14,7 +53,7 @@ service cloud.firestore {
       return profile.active == true && profile.classId == classId && profile.authVersion == request.auth.token.fitVersion;
     }
     function fitAssigned(classId) {
-      return fitGoogle()
+      return signedInWith('google.com')
         && get(/databases/$(database)/documents/todaysFitTeacherRoles/$(request.auth.uid)).data.active == true
         && request.auth.uid in get(/databases/$(database)/documents/todaysFitClasses/$(classId)).data.teacherUids;
     }
@@ -47,11 +86,11 @@ service cloud.firestore {
         allow read: if fitProjectScope(fitProject(projectId));
         allow write: if false;
       }
-      match /responses/{feedback} {
+      match /responses/{feedbackId} {
         allow read: if fitProjectScope(fitProject(projectId));
         allow write: if false;
       }
-      match /feedback/{feedback} {
+      match /feedback/{feedbackId} {
         allow read: if fitProjectScope(fitProject(projectId));
         allow write: if false;
         match /edits/{edit} {
@@ -68,5 +107,6 @@ service cloud.firestore {
     match /todaysFitCredentials/{code} { allow read, write: if false; }
     match /todaysFitTeacherRoles/{uid} { allow read, write: if false; }
     match /todaysFitLoginLimits/{key} { allow read, write: if false; }
+    match /{document=**} { allow read, write: if false; }
   }
 }

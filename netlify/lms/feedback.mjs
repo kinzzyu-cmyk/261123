@@ -1,6 +1,8 @@
 import { accessProject, assignedClass } from './accounts.mjs'
 import { imageId, denied, feedbackTypes, id, invalid, stages, text } from './model.mjs'
 import { assertStudent, profileRef, serverTime } from './projects.mjs'
+import { isLocalImage } from '../../src/lms/imageRefs.js'
+import { FieldValue } from 'firebase-admin/firestore'
 
 export async function writeFeedback(db, actor, data) {
   if (actor.role !== 'teacher') denied()
@@ -21,6 +23,7 @@ export async function writeFeedback(db, actor, data) {
     tx.set(feedback, { ...value, createdAt: old.data()?.createdAt ?? serverTime() })
     tx.update(ref, {
       lastFeedbackAt: serverTime(),
+      inboxVersion: FieldValue.increment(1),
       ...(value.revisionRequested || value.resubmitRequired ? { status: 'revision_requested', revision: root.data().revision + 1 } : {}),
       updatedAt: serverTime(),
     })
@@ -51,7 +54,7 @@ export async function respondFeedback(db, actor, data, response = false) {
         insight: text(data.insight, 1200, true), adoption: data.adoption, change: text(data.change ?? '', 1200),
         reason: text(data.reason, 1200, true), imageId: imageId(data.imageId ?? ''), updatedAt: serverTime(),
       }
-      if (output.imageId) {
+      if (output.imageId && !isLocalImage(output.imageId)) {
         const asset = ref.collection('assets').doc(output.imageId)
         if ((await tx.get(asset)).data()?.state !== 'ready') invalid('서버에 저장된 작품 이미지를 사용하세요.')
         tx.update(asset, { retained: true })
@@ -59,6 +62,7 @@ export async function respondFeedback(db, actor, data, response = false) {
       tx.set(ref.collection('responses').doc(feedback.id), output)
     }
     if (!record.data().readAt) tx.update(feedback, { readAt: serverTime() })
+    if (response || !record.data().readAt) tx.update(ref, { inboxVersion: FieldValue.increment(1) })
   })
   return { ok: true }
 }
@@ -98,7 +102,7 @@ export async function writeAssessment(db, actor, data) {
     tx.set(ref.collection('assessments').doc('draft'), snapshot)
     if (published) {
       tx.set(ref.collection('assessments').doc('current'), { ...snapshot, publishedAt: serverTime() })
-      tx.update(ref, { status: 'completed', revision: root.revision + 1, updatedAt: serverTime() })
+      tx.update(ref, { status: 'completed', revision: root.revision + 1, updatedAt: serverTime(), inboxVersion: FieldValue.increment(1) })
     }
   })
   return { published }

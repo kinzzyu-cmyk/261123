@@ -13,7 +13,7 @@ export function connectLms(onSession, onFailure) {
     connectAuthEmulator(auth, 'http://127.0.0.1:9099', { disableWarnings: true })
   }
 
-  async function request(action, data = {}, { user = auth.currentUser, file, timeout = 12000 } = {}) {
+  async function request(action, data = {}, { user = auth.currentUser, file, timeout = action === 'students.register' ? 65000 : 12000 } = {}) {
     const query = new URLSearchParams({ action, ...(file ? data : {}) })
     const headers = { 'Content-Type': file?.type ?? 'application/json' }
     if (user) headers.Authorization = 'Bearer ' + await user.getIdToken()

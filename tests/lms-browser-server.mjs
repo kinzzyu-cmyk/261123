@@ -4,30 +4,30 @@ import { createServer as httpServer } from 'node:http'
 import { cert, initializeApp } from 'firebase-admin/app'
 import { getAuth } from 'firebase-admin/auth'
 import { getFirestore } from 'firebase-admin/firestore'
-import { getStorage } from 'firebase-admin/storage'
 import { createServer } from 'vite'
 import { createHandler } from '../netlify/functions/fit-lms.mjs'
 
 const projectId = 'demo-todays-fit'
-for (const [name, port] of Object.entries({ FIREBASE_AUTH_EMULATOR_HOST: 9099, FIRESTORE_EMULATOR_HOST: 8080, FIREBASE_STORAGE_EMULATOR_HOST: 9199 })) {
+for (const [name, port] of Object.entries({ FIREBASE_AUTH_EMULATOR_HOST: 9099, FIRESTORE_EMULATOR_HOST: 8080 })) {
   assert.ok(!process.env[name] || process.env[name] === `127.0.0.1:${port}`, `${name} must point to a local emulator.`)
   process.env[name] = `127.0.0.1:${port}`
 }
 Object.assign(process.env, {
   VITE_TODAYS_FIT_GOOGLE_AUTH: 'auto',
   VITE_FIREBASE_API_KEY: 'local-testing', VITE_FIREBASE_AUTH_DOMAIN: projectId + '.firebaseapp.com',
-  VITE_FIREBASE_PROJECT_ID: projectId, VITE_FIREBASE_STORAGE_BUCKET: projectId + '.appspot.com',
+  VITE_FIREBASE_PROJECT_ID: projectId, VITE_FIREBASE_STORAGE_BUCKET: '',
   VITE_FIREBASE_MESSAGING_SENDER_ID: '123456', VITE_FIREBASE_APP_ID: '1:123456:web:local',
 })
 const { privateKey } = generateKeyPairSync('rsa', {
   modulusLength: 2048, privateKeyEncoding: { type: 'pkcs8', format: 'pem' }, publicKeyEncoding: { type: 'spki', format: 'pem' },
 })
-const app = initializeApp({ projectId, storageBucket: process.env.VITE_FIREBASE_STORAGE_BUCKET,
+const app = initializeApp({ projectId,
   credential: cert({ projectId, privateKey, clientEmail: `emulator@${projectId}.iam.gserviceaccount.com` }),
 }, 'fit-browser-test')
 const auth = getAuth(app)
 const db = getFirestore(app)
-const handler = createHandler(() => ({ auth, db, bucket: getStorage(app).bucket(), pepper: 'emulator-test-pepper-with-32-characters' }))
+const pepper = randomBytes(32).toString('hex')
+const handler = createHandler(() => ({ auth, db, pepper }))
 const runId = randomBytes(6).toString('hex')
 const googleToken = { sub: runId, email: `${runId}@example.test`, email_verified: true }
 const response = await fetch('http://127.0.0.1:9099/identitytoolkit.googleapis.com/v1/accounts:signInWithIdp?key=local-testing', {

@@ -1,16 +1,32 @@
 import { imageSignatureMatches } from '../../src/projectStore.js'
 import { accessProject } from './accounts.mjs'
-import { denied, editable, HttpError, imageId, invalid } from './model.mjs'
+import { denied, editable, HttpError, cloudImageId, invalid } from './model.mjs'
 import { assertStudent, profileRef, serverTime } from './projects.mjs'
 
 const maxBytes = 3 * 1024 * 1024
 const types = new Set(['image/jpeg', 'image/png', 'image/webp'])
 const pathFor = (project, fileId) => `todays-fit/${project.ownerUid}/${project.id}/works/${fileId}`
 
-export async function uploadAsset({ db, bucket }, actor, data, request) {
+export function optionalBucket(app, name) {
+  const bucketName = name?.trim()
+  if (!bucketName) return {}
+  let bucket
+  return { async getBucket() {
+    bucket ??= import('firebase-admin/storage').then(({ getStorage }) => getStorage(app).bucket(bucketName))
+    return bucket
+  } }
+}
+
+async function requireBucket(getBucket) {
+  if (!getBucket) throw new HttpError(501, '학교 서버의 이미지 보관이 꺼져 있습니다.')
+  try { return await getBucket() }
+  catch { throw new HttpError(503, '학교 서버의 이미지 보관을 사용할 수 없습니다.') }
+}
+
+export async function uploadAsset({ db, getBucket }, actor, data, request) {
   if (actor.role !== 'student') denied()
   const { ref, project } = await accessProject(db, actor, data.projectId)
-  const fileId = imageId(data.fileId)
+  const fileId = cloudImageId(data.fileId)
   const type = request.headers.get('content-type')
   if (!fileId || !types.has(type)) invalid('JPG, PNG, WebP 이미지를 선택하세요.')
   const length = Number(request.headers.get('content-length'))
@@ -18,6 +34,7 @@ export async function uploadAsset({ db, bucket }, actor, data, request) {
   const bytes = Buffer.from(await request.arrayBuffer())
   if (bytes.length > maxBytes) throw new HttpError(413, '이미지는 최대 3MB입니다.')
   if (!await imageSignatureMatches(new Blob([bytes], { type }))) invalid('파일 형식과 실제 이미지 내용이 다릅니다.')
+  const bucket = await requireBucket(getBucket)
   const asset = ref.collection('assets').doc(fileId)
   const path = pathFor(project, fileId)
   const object = bucket.file(path)
@@ -44,24 +61,26 @@ export async function uploadAsset({ db, bucket }, actor, data, request) {
   }
 }
 
-export async function downloadAsset({ db, bucket }, actor, data) {
+export async function downloadAsset({ db, getBucket }, actor, data) {
   const { ref, project } = await accessProject(db, actor, data.projectId)
-  const fileId = imageId(data.fileId)
+  const fileId = cloudImageId(data.fileId)
   if (!fileId) invalid('이미지가 지정되지 않았습니다.')
   const asset = (await ref.collection('assets').doc(fileId).get()).data()
   const path = pathFor(project, fileId)
   if (asset?.state !== 'ready' || asset.path !== path || !types.has(asset.type)) denied()
+  const bucket = await requireBucket(getBucket)
   const [bytes] = await bucket.file(path).download()
   return new Response(bytes, { headers: {
     'Content-Type': asset.type, 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff',
   } })
 }
 
-export async function removeAsset({ db, bucket }, actor, data) {
+export async function removeAsset({ db, getBucket }, actor, data) {
   if (actor.role !== 'student') denied()
   const { ref, project } = await accessProject(db, actor, data.projectId)
-  const fileId = imageId(data.fileId)
+  const fileId = cloudImageId(data.fileId)
   if (!fileId) invalid('이미지가 지정되지 않았습니다.')
+  const bucket = await requireBucket(getBucket)
   const asset = ref.collection('assets').doc(fileId)
   const path = pathFor(project, fileId)
   const deletable = await db.runTransaction(async tx => {

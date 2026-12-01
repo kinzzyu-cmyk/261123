@@ -25,7 +25,7 @@ export function loginPanel({ state, teacher = false, retry = false } = {}) {
   return card(teacher ? 'TEACHER LOGIN · 교사 로그인' : 'STUDENT LOGIN · 학생 로그인', `<p class="notice">${info}</p>
     ${teacher ? `<button id="teacher-login-panel" class="button primary" type="button"${disabled}>Google 계정으로 로그인</button>` :
       `<form id="student-login-form">
-      ${label('학습자 코드', '<input name="code" placeholder="FIT-2A-001" autocomplete="username" autocapitalize="characters" maxlength="32" required>')}
+      ${label('학습자 코드', '<input name="code" placeholder="FIT-XXXX" autocomplete="username" autocapitalize="characters" maxlength="32" required>')}
       ${label('개인 인증 PIN', '<input name="pin" type="password" inputmode="numeric" autocomplete="current-password" pattern="[0-9]{12}" maxlength="12" required>')}
       <button class="button primary" type="submit"${disabled}>학생 로그인</button>
       </form>`}
@@ -41,6 +41,35 @@ export function csvText(headers, rows) {
     return '"' + escaped.replaceAll('"', '""') + '"'
   }
   return '\ufeff' + [headers, ...rows].map(row => row.map(cell).join(',')).join('\r\n')
+}
+
+function csvRow(line) {
+  const cells = []
+  let cell = '', quoted = false
+  for (let index = 0; index < line.length; index++) {
+    const char = line[index]
+    if (char === '"') {
+      if (quoted && line[index + 1] === '"') { cell += '"'; index++ }
+      else quoted = !quoted
+    } else if (char === ',' && !quoted) { cells.push(cell.trim()); cell = '' }
+    else cell += char
+  }
+  cells.push(cell.trim())
+  return cells
+}
+
+export function parseStudentCsv(source) {
+  const rows = String(source ?? '').replace(/^\uFEFF/, '').split(/\r?\n/).filter(line => line.trim()).map(csvRow)
+  if (!rows.length) return []
+  const header = rows[0].map(value => value.toLowerCase().replaceAll(/[_\s-]/g, ''))
+  const codeIndex = header.findIndex(value => ['studentcode', 'code', '학습자코드', '학생코드'].includes(value))
+  const aliasIndex = header.findIndex(value => ['displayname', 'alias', 'name', '표시이름', '별명', '이름'].includes(value))
+  const hasHeader = codeIndex >= 0 && aliasIndex >= 0
+  return rows.slice(hasHeader ? 1 : 0).map(cells => hasHeader ? {
+    code: cells[codeIndex] ?? '', alias: cells[aliasIndex] ?? '',
+    grade: cells[header.findIndex(value => ['grade', '학년'].includes(value))] || '2',
+    number: cells[header.findIndex(value => ['number', 'studentnumber', '번호', '학생번호'].includes(value))] || '',
+  } : { code: cells[0] ?? '', alias: cells[1] ?? '', grade: cells[2] || '2', number: cells[3] ?? '' })
 }
 function download(name, columns, rows) {
   const url = URL.createObjectURL(new Blob([csvText(columns, rows)], { type: 'text/csv;charset=utf-8' }))
@@ -175,6 +204,7 @@ export function mountTeacher(root, { api, image, notice }) {
   let groups = [], group = '', data = { students: [], projects: [] }, detail, rubric, compare, editing, edits
   let pane = 'overview', stage = 'brief', feedbackStage = 'brief', search = '', filter = '', credentials = [], gallery = []
   let loading = true, errorText = ''
+  let batchText = ''
   const visibleStudents = () => data.students.filter(s => {
     const p = data.projects.find(item => item.id === s.activeProjectId)
     return (!filter || (p?.status ?? 'not_started') === filter) &&
@@ -183,19 +213,25 @@ export function mountTeacher(root, { api, image, notice }) {
   const byProject = () => detail ? { projectId: detail.project.id } : {}
   function controls() {
     return `<div class="lms-controls">${option('classId', '담당 학급·동아리', [['', '학급 선택'], ...groups.map(g => [g.id, g.name])], group)}
-    ${form('search', input('query', '코드 또는 별명 검색', search) + option('status', '제출 상태', [['', '전체'], ...Object.entries(statuses)], filter), '검색')}`
+    ${form('search', input('query', '코드 또는 별명 검색', search) + option('status', '제출 상태', [['', '전체'], ...Object.entries(statuses)], filter), '검색')}
+    ${group ? action('학급 현황 새로고침', 'refresh-class') : ''}`
       + '</div>'
   }
   function credentialsView() {
-    return credentials.length ? card('이번에 발급한 PIN · 이 화면에서만 확인 가능', `<ul>${credentials.map(item => `<li>${item.error ? `행 ${escape(item.row)} · ${escape(item.error)}` : `<strong>${escape(item.studentCode)}</strong> · <code>${escape(item.pin)}</code>`}</li>`).join('')}</ul>${action('PIN 표시 닫기', 'pin-close')}`, 'lms-credentials') : ''
+    const issued = credentials.filter(item => item.pin)
+    return credentials.length ? card(issued.length ? '이번에 발급한 PIN · 이 화면에서만 확인 가능' : '일괄 등록 사전 확인',
+      `<ul>${credentials.map(item => `<li>${item.error ? `행 ${escape(item.row)}${item.studentCode ? ` · ${escape(item.studentCode)}` : ''} · ${escape(item.error)}` : `<strong>${escape(item.studentCode)}</strong> · <code>${escape(item.pin)}</code>`}</li>`).join('')}</ul>
+      ${issued.length ? `<p class="warning">PIN 파일은 학생에게 개별 전달하고, 배부 후 안전하게 삭제하세요. 일반 학생 목록 CSV에는 PIN이 포함되지 않습니다.</p>${action('초기 로그인 정보 CSV', 'export-credentials')}` : ''}
+      ${action('PIN 표시 닫기', 'pin-close')}`, 'lms-credentials') : ''
   }
   function accounts() {
     return `${card('학급·동아리 생성', form('class-create', input('name', '학급·동아리 이름', '', true) + input('prefix', '학급 코드 (영문·숫자)', '', true), '학급 만들기'))}
-    ${group ? `<div class="split section-gap">
+    ${group ? `<p class="notice">선택한 학급 ID <code>${escape(group)}</code></p><div class="split section-gap">
       ${card('학생 개별 등록', form('student-register', input('code', '학습자 코드 · 비우면 자동 발급') + input('alias', '별명') +
       option('grade', '학년', [1, 2, 3], 2) + input('number', '학생 번호 · 선택'), '계정 발급'))}
-      ${card('학생 목록 일괄 등록', form('student-batch', '<p>한 줄에 학습자 코드, 별명, 학년, 학생 번호 순서로 입력합니다. 최대 25명이며 코드는 비워도 됩니다.</p>' +
-      area('students', '학생 목록', '', true), '계정 일괄 발급'))}</div>
+      ${card('학생 목록 일괄 등록', form('student-batch', '<p><code>studentCode,displayName</code> CSV 또는 학습자 코드, 별명, 학년, 학생 번호 순서로 최대 50명을 입력합니다. 기존 코드는 먼저 확인하며 한 건도 덮어쓰지 않습니다.</p>' +
+      label('CSV 파일 · 선택', '<input type="file" name="studentCsv" accept=".csv,text/csv">') +
+      area('students', '학생 목록', batchText, true), '중복 확인 후 계정 일괄 발급'))}</div>
     <ul class="lms-list">${visibleStudents().map(student => `<li><div><strong>${escape(student.studentCode)}</strong> · ${escape(student.alias || '별명 미등록')}
         <p>${escape(student.grade)}학년 · ${student.active ? '활성' : '비활성'} · 등록 ${escape(date(student.createdAt))}</p></div>
         <div class="actions">${action(student.active ? '비활성화' : '활성화', student.active ? 'disable' : 'enable', student.uid)}${action('PIN 재설정', 'reset', student.uid)}</div></li>`).join('')}</ul>` : ''}`
@@ -273,7 +309,10 @@ export function mountTeacher(root, { api, image, notice }) {
     rubric = null
   }
   async function refreshDetail() {
-    if (detail) detail = await api('projects.detail', byProject())
+    if (!detail) return
+    detail = await api('projects.detail', byProject())
+    const index = data.projects.findIndex(project => project.id === detail.project.id)
+    if (index >= 0) data.projects[index] = detail.project
   }
   async function openRecord(projectId) {
     detail = await api('projects.detail', { projectId })
@@ -292,7 +331,8 @@ export function mountTeacher(root, { api, image, notice }) {
     finally { loading = false; display() }
   }
   function exportData(command) {
-    if (command === 'export-roster') download('fit-students', ['학습자 코드', '학급', '학년', '활성', '등록'], data.students.map(s => [s.studentCode, data.group.name, s.grade, s.active, s.createdAt]))
+    if (command === 'export-credentials') download('fit-initial-credentials', ['학습자 코드', '초기 인증 PIN'], credentials.filter(item => item.pin).map(item => [item.studentCode, item.pin]))
+    if (command === 'export-roster') download('fit-students', ['학습자 코드', '표시 이름', '학급', '학년', '학생 번호', '활성', '등록'], data.students.map(s => [s.studentCode, s.alias, data.group.name, s.grade, s.number, s.active, s.createdAt]))
     if (command === 'export-progress') download('fit-progress', ['학습자 코드', '진행률', '단계', '상태', '마지막 접속'], data.projects.map(p => [p.studentCode, p.progress, stageName(p.currentStage), statusName(p.status), p.lastAccessAt]))
     if (!detail) return
     const code = detail.profile.studentCode
@@ -322,6 +362,12 @@ export function mountTeacher(root, { api, image, notice }) {
         if (pane === 'assessment' && group) rubric = await api('rubric.get', { classId: group })
         if (pane === 'gallery' && group) gallery = await api('classes.gallery', { classId: group })
       }
+      if (command === 'refresh-class') {
+        await refreshClass()
+        await refreshDetail()
+        if (pane === 'assessment') rubric = await api('rubric.get', { classId: group })
+        if (pane === 'gallery') gallery = await api('classes.gallery', { classId: group })
+      }
       if (command === 'record' || command === 'gallery-board') {
         await openRecord(value)
         stage = command === 'gallery-board' ? 'board' : 'brief'
@@ -345,6 +391,7 @@ export function mountTeacher(root, { api, image, notice }) {
   root.addEventListener('change', event => {
     if (event.target.name === 'classId') {
       group = event.target.value
+      batchText = ''
       detail = null; compare = null; credentials = []; gallery = []; editing = null; edits = null
       void run(async () => {
         await refreshClass()
@@ -352,6 +399,12 @@ export function mountTeacher(root, { api, image, notice }) {
       })
     }
     if (event.target.name === 'record-project') void run(() => openRecord(event.target.value))
+    if (event.target.name === 'studentCsv' && event.target.files?.[0]) {
+      void event.target.files[0].text().then(value => {
+        const target = event.target.form?.elements.students
+        if (target) target.value = value
+      }).catch(() => { notice('CSV 파일을 읽지 못했습니다.') })
+    }
   })
   root.addEventListener('submit', event => {
     event.preventDefault()
@@ -362,15 +415,19 @@ export function mountTeacher(root, { api, image, notice }) {
         case 'search': search = values.query; filter = values.status; break
         case 'class-create': {
           const result = await api('classes.create', values)
-          groups = await api('classes.list'); group = result.id; detail = null; await refreshClass(); break
+          groups = await api('classes.list'); group = result.id; batchText = ''; detail = null; await refreshClass(); break
         }
         case 'student-register':
         case 'student-batch': {
-          const students = target.dataset.lmsForm === 'student-register' ? [values] : values.students.split(/\r?\n/).filter(line => line.trim()).map(line => {
-            const [code, alias, gradeOrClass = '2', number = ''] = line.split(',').map(value => value.trim())
-            return { code, alias, grade: gradeOrClass === data.group?.name ? 2 : gradeOrClass, number }
-          })
+          const bulk = target.dataset.lmsForm === 'student-batch'
+          if (bulk) batchText = values.students
+          const students = bulk ? parseStudentCsv(batchText) : [values]
+          if (bulk) {
+            const checked = await api('students.check', { classId: group, students })
+            if (checked.results.some(item => !item.available)) { credentials = checked.results.filter(item => item.error); break }
+          }
           credentials = (await api('students.register', { classId: group, students })).results
+          if (bulk && credentials.some(item => item.pin)) batchText = ''
           await refreshClass(); break
         }
         case 'version-compare':
@@ -379,7 +436,7 @@ export function mountTeacher(root, { api, image, notice }) {
         case 'feedback':
           await api('feedback.write', { ...byProject(), ...values, feedbackId: editing?.id,
             revisionRequested: values.revisionRequested === 'on', resubmitRequired: values.resubmitRequired === 'on' })
-          editing = null; edits = null; await refreshDetail(); await refreshClass()
+          editing = null; edits = null; await refreshDetail()
           notice('피드백을 전달했습니다.'); break
         case 'rubric':
           rubric = await api('rubric.save', { classId: group, rubric: rubric.map((_, i) => ({ label: values[`label${i}`], points: Number(values[`points${i}`]) })) }); break
@@ -387,8 +444,7 @@ export function mountTeacher(root, { api, image, notice }) {
           await api('assessments.write', { ...byProject(), levels: rubric.map((_, i) => ({
             level: Number(values[`level${i}`]), rationale: values[`rationale${i}`],
           })), finalFeedback: values.finalFeedback, publish: values.publish === 'true' })
-          await refreshDetail(); await refreshClass()
-          rubric = await api('rubric.get', { classId: group })
+          await refreshDetail()
           notice(values.publish === 'true' ? '평가를 공개했습니다.' : '평가 초안을 저장했습니다.')
           break
       }
