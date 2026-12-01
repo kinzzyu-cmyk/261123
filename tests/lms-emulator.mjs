@@ -3,10 +3,13 @@ import { generateKeyPairSync, randomBytes } from 'node:crypto'
 import { cert, deleteApp, getApps, initializeApp } from 'firebase-admin/app'
 import { getAuth } from 'firebase-admin/auth'
 import { getFirestore } from 'firebase-admin/firestore'
-import handler, { createHandler } from '../netlify/functions/fit-lms.mjs'
+import { deleteApp as deleteClientApp, initializeApp as initializeClientApp } from 'firebase/app'
+import { connectFirestoreEmulator, doc, getDoc, getFirestore as getClientFirestore } from 'firebase/firestore'
+import localHandler, { createHandler } from '../netlify/functions/fit-lms.mjs'
 import { createDemoSession } from '../src/demo.js'
 import { saveLabSnapshot } from '../src/fitLab.js'
 import { parseStudentCsv } from '../src/lms/views.js'
+import { startPackagedFunction } from './netlify-package-runner.mjs'
 
 const projectId = 'demo-todays-fit'
 const withStorage = Boolean(process.env.FIREBASE_STORAGE_EMULATOR_HOST)
@@ -29,6 +32,8 @@ Object.assign(process.env, {
 })
 if (withStorage) process.env.FIT_FIREBASE_STORAGE_BUCKET = storageBucket
 else delete process.env.FIT_FIREBASE_STORAGE_BUCKET
+const packaged = process.argv[2] ? startPackagedFunction(process.argv[2]) : null
+const handler = packaged?.invoke ?? localHandler
 const runId = randomBytes(4).toString('hex').toUpperCase()
 const authURL = `http://${process.env.FIREBASE_AUTH_EMULATOR_HOST}/identitytoolkit.googleapis.com/v1/accounts:`
 const ruleURL = `http://${process.env.FIRESTORE_EMULATOR_HOST}/v1/projects/${projectId}/databases/(default)/documents/`
@@ -113,6 +118,7 @@ async function signIn(pinRecord) {
 }
 
 try {
+  await call('session', null, {}, 401)
   const [teacher, outsider, secondTeacher, legacyTeacher] = await Promise.all(
     [google('teacher'), google('outsider'), google('second'), google('legacyteacher')],
   )
@@ -133,6 +139,19 @@ try {
   const submitLegacy = (token, suffix, uid, drawingUid, expected) =>
     legacyCreate(token, runId + suffix, uid, outsider.email, drawingUid, expected)
   await submitLegacy(outsider.idToken, '', outsider.localId, outsider.localId, 200)
+  // Exercise the Firebase JS SDK's Node gRPC transport with the same layout
+  // used by the legacy dashboard's Firestore client.
+  const clientApp = initializeClientApp({ projectId }, 'fit-legacy-' + runId)
+  try {
+    const clientDb = getClientFirestore(clientApp)
+    connectFirestoreEmulator(clientDb, '127.0.0.1', Number(process.env.FIRESTORE_EMULATOR_HOST.split(':')[1]), {
+      mockUserToken: outsider.idToken,
+    })
+    const record = await getDoc(doc(clientDb, legacyPath))
+    assert.equal(record.data()?.user.uid, outsider.localId)
+  } finally {
+    await deleteClientApp(clientApp)
+  }
   await submitLegacy(null, '-guest', outsider.localId, outsider.localId, 403)
   await submitLegacy(outsider.idToken, '-owner', teacher.localId, teacher.localId, 403)
   await submitLegacy(outsider.idToken, '-image', outsider.localId, teacher.localId, 403)
@@ -339,7 +358,11 @@ try {
   for (let attempt = 0; attempt < 7; attempt++) await call('login', null, { code: `FIT-${runId}-404`, pin: '000000000000' }, 401)
   await call('login', null, { code: `FIT-${runId}-404`, pin: '000000000000' }, 429)
   console.log('통과 · PIN 재발급 후 이전 세션 차단, LMS·Auth 비활성 및 삭제된 UID 로그인 거부, 로그인 시도 제한')
+} catch (error) {
+  console.error(error)
+  process.exitCode = 1
 } finally {
+  packaged?.close()
   await Promise.all(getApps().map(async instance => {
     await getFirestore(instance).terminate()
     await deleteApp(instance)

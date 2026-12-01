@@ -32,6 +32,7 @@ npm ci
 npm run dev
 npm test
 npm run build
+npm run build:functions
 npm run preview
 ```
 
@@ -67,6 +68,15 @@ node tests/lms-emulator.mjs
 
 Storage 사용 모드도 점검하려면 첫 명령을 `--only auth,firestore,storage`로 실행하고 별도 터미널에서 `$env:FIREBASE_STORAGE_EMULATOR_HOST = '127.0.0.1:9199'`를 지정한 뒤 같은 테스트를 실행합니다. 에뮬레이터를 켠 상태에서 `node tests/lms-browser-server.mjs`로 서버를 열고 브라우저 테스트의 세 번째 주소로 `http://127.0.0.1:4181/`을 지정하면 Storage 미설정 상태에서 LMS와 브라우저 이미지 보관을 확인할 수 있습니다. Google 로그인에는 에뮬레이터 계정을 사용합니다.
 
+Netlify 배포 형식으로 검증하려면 Node.js 24에서 `npm run build:functions`를 실행하고 Netlify 패키저로 ZIP을 생성합니다. 기존 에뮬레이터를 실행한 상태에서 압축을 푼 패키지의 `___netlify-entry-point.mjs`를 테스트에 전달합니다. 테스트는 실험적 `require(ESM)` 지원이 비활성화된 별도 Node 프로세스에서 Netlify의 실제 Lambda 진입점을 호출합니다.
+
+```powershell
+npm.cmd run build:functions
+npm.cmd exec --yes --package @netlify/zip-it-and-ship-it@16.6.0 -- zip-it-and-ship-it netlify/generated/functions netlify/generated/qa
+Expand-Archive -LiteralPath netlify/generated/qa/fit-lms.zip -DestinationPath netlify/generated/qa/fit-lms
+node tests/lms-emulator.mjs netlify/generated/qa/fit-lms/___netlify-entry-point.mjs
+```
+
 ## 기존 구조와 변경 사항
 
 - 기존 앱은 Vanilla HTML/CSS/JavaScript, Vite 다중 진입점, npm 기반이었습니다. `index.html`은 로그인, `student.html`은 활동, `teacherMonitor.html`은 관리자 화면이었습니다. 기존 학생 활동은 Firebase Auth, Firestore `studentActivities`, Storage `student-drawings`를 사용했습니다. 관리자 화면은 로그인 UID를 검사했으며 실제 데이터 접근은 운영 Firebase의 규칙 적용을 전제로 했습니다.
@@ -99,7 +109,7 @@ LMS 권한은 토큰의 제공자, 교사 승인 문서, 학급의 담당 UID를
 
 ## Firebase 운영 설정과 Netlify 배포
 
-현재 사용 중인 Firebase 프로젝트를 선택하고 아래 항목을 순서대로 확인합니다. `npm run dev`와 `npm run preview`는 Vite 화면을 제공합니다. 학생 PIN 검증과 교사 권한 확인까지 실행하려면 Netlify 배포 주소, 설정된 Netlify Dev 또는 위의 로컬 에뮬레이터를 사용합니다. [Netlify Dev 안내](https://docs.netlify.com/api-and-cli-guides/cli-guides/local-development/)
+현재 사용 중인 Firebase 프로젝트를 선택하고 아래 항목을 순서대로 확인합니다. `npm run dev`와 `npm run preview`는 Vite 화면을 제공합니다. 학생 PIN 검증과 교사 권한 확인까지 실행하려면 Netlify 배포 주소, 설정된 Netlify Dev 또는 위의 로컬 에뮬레이터를 사용합니다. Netlify Dev에서 함수를 호출하기 전에는 `npm run build:functions`를 실행합니다. [Netlify Dev 안내](https://docs.netlify.com/api-and-cli-guides/cli-guides/local-development/)
 
 ### 1. Authentication
 
@@ -139,11 +149,11 @@ Spark에서는 `FIT_FIREBASE_STORAGE_BUCKET`을 비워 둡니다. JPG·PNG·WebP
 | Functions · 선택 | `FIT_FIREBASE_STORAGE_BUCKET` | Blaze에서 LMS 서버 이미지 보관을 사용할 경우 실제 버킷 이름 |
 | Functions · 비밀 | `FIT_FIREBASE_SERVICE_ACCOUNT_JSON`, `FIT_PIN_PEPPER` | 서비스 계정 JSON 전체와 무작위 비밀값 |
 
-4. GitHub 브랜치를 Netlify에 연결하고 다시 배포합니다. `netlify.toml`의 빌드 명령은 `npm run build`, 게시 폴더는 `dist`, 함수 폴더는 `netlify/functions`입니다. Netlify의 Functions 목록에서 `fit-lms` 배포를 확인합니다. [Netlify Functions 설정](https://docs.netlify.com/build/functions/configuration/)
+4. 승인 후 GitHub 운영 브랜치에서 배포합니다. `netlify.toml`은 `npm run build && npm run build:functions`를 실행합니다. 게시 폴더는 `dist`이며, Netlify가 읽는 함수 폴더는 `netlify/generated/functions`입니다. 원본 함수는 `netlify/functions/fit-lms.mjs`에 있습니다. 빌드 로그에서 두 명령이 모두 실행됐는지 확인한 후 Functions 목록에서 `fit-lms` 배포를 확인합니다. [Netlify Functions 설정](https://docs.netlify.com/build/functions/configuration/)
 
 `FIT_FIREBASE_SERVICE_ACCOUNT_JSON`에는 내려받은 서비스 계정 JSON의 전체 객체 텍스트를 붙여 넣습니다. 첫 글자는 `{`, 마지막 글자는 `}`이며, `private_key` 문자열 안의 줄바꿈 이스케이프(\n)를 유지합니다. `project_id`는 `FIT_FIREBASE_PROJECT_ID`와 일치해야 합니다. 두 비밀 환경변수는 Production과 **Contains secret values**로 설정합니다. Builds까지 포함되는 요금제에서는 운영 브랜치에 검토한 소스만 병합하고 Netlify 비밀 스캔을 켜 둡니다. [Netlify Secrets Controller](https://docs.netlify.com/build/environment-variables/secrets-controller/)
 
-운영 함수가 HTTP 502와 함께 `jwks-rsa` 및 `jose`의 `ERR_REQUIRE_ESM`을 반환하면 Netlify Production 환경변수에 `NODE_OPTIONS=--experimental-require-module`을 설정합니다. 기존 옵션이 있으면 공백으로 구분해 추가합니다. 함수 런타임을 따로 지정했다면 `AWS_LAMBDA_JS_RUNTIME`이 `nodejs24.x`인지 확인합니다. 승인 후 재배포한 뒤 미인증 세션 요청이 HTTP 401을 반환하는지 확인합니다. [AWS Lambda Node.js 옵션](https://docs.aws.amazon.com/lambda/latest/dg/lambda-nodejs.html#nodejs-experimental-features) · [Netlify 함수 런타임](https://docs.netlify.com/build/functions/configuration/#nodejs-version-for-runtime)
+함수 빌드가 Firebase Auth, `jwks-rsa`, `jose`를 하나의 CommonJS 번들로 미리 묶습니다. Netlify는 ESM 진입점과 번들, Cloud Firestore 및 선택적 Storage 의존성을 배포합니다. 함수는 실험적 `NODE_OPTIONS` 플래그 없이도 실행됩니다. 배포 후 미인증 세션 요청이 HTTP 401을 반환하는지 확인합니다. 같은 `ERR_REQUIRE_ESM`이 보이면 배포 커밋과 빌드 로그의 함수 폴더가 위 설정과 일치하는지 확인합니다. [Netlify 함수 런타임](https://docs.netlify.com/build/functions/configuration/#nodejs-version-for-runtime)
 
 ### 5. Security Rules
 
