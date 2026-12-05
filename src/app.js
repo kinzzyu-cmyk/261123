@@ -1037,7 +1037,9 @@ async function refreshFeedback(rerender = true) {
   const previous = detail.project.status
   try {
     const fresh = await lms.request('projects.inbox', {
-      projectId: detail.project.id, ...(rerender ? {} : { inboxVersion: detail.inboxVersion }),
+      projectId: detail.project.id, ...(rerender ? {} : {
+        inboxVersion: detail.inboxVersion, submissionVersion: detail.inboxSubmissionVersion ?? detail.project.submissionVersion,
+      }),
     })
     if (queue !== saver) return
     lastFeedbackCheck = Date.now()
@@ -1045,6 +1047,7 @@ async function refreshFeedback(rerender = true) {
       detail.feedback = fresh.feedback
       detail.assessment = fresh.assessment
       detail.inboxVersion = fresh.inboxVersion
+      detail.inboxSubmissionVersion = fresh.project.submissionVersion
     }
     if (previous !== fresh.project.status && !queue.dirty && !submitting) {
       if (queue.revision !== fresh.project.revision) {

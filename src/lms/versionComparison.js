@@ -31,7 +31,9 @@ export function feedbackForVersions(feedback, before, after) {
   const last = Math.max(Number(before.version), Number(after.version))
   return feedback.filter(item => {
     const version = Number(item.submissionVersion)
-    return !Number.isInteger(version) || version <= 0 || (version >= first && version <= last)
+    const resubmitted = item.resubmittedVersion
+    return !Number.isInteger(version) || version <= 0 || (version >= first && version <= last) ||
+      (Number.isInteger(resubmitted) && resubmitted >= first && resubmitted <= last)
   })
 }
 

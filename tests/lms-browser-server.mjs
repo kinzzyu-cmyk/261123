@@ -8,6 +8,8 @@ import { createServer } from 'vite'
 import { createHandler } from '../netlify/functions/fit-lms.mjs'
 
 const projectId = 'demo-todays-fit'
+const port = Number(process.env.FIT_QA_BROWSER_PORT ?? 4181)
+const site = `http://127.0.0.1:${port}`
 for (const [name, port] of Object.entries({ FIREBASE_AUTH_EMULATOR_HOST: 9099, FIRESTORE_EMULATOR_HOST: 8080 })) {
   assert.ok(!process.env[name] || process.env[name] === `127.0.0.1:${port}`, `${name} must point to a local emulator.`)
   process.env[name] = `127.0.0.1:${port}`
@@ -32,14 +34,13 @@ const runId = randomBytes(6).toString('hex')
 const googleToken = { sub: runId, email: `${runId}@example.test`, email_verified: true }
 const response = await fetch('http://127.0.0.1:9099/identitytoolkit.googleapis.com/v1/accounts:signInWithIdp?key=local-testing', {
   method: 'POST', headers: { 'Content-Type': 'application/json' },
-  body: JSON.stringify({ requestUri: 'http://127.0.0.1:4181', returnSecureToken: true,
+  body: JSON.stringify({ requestUri: site, returnSecureToken: true,
     postBody: new URLSearchParams({ providerId: 'google.com', id_token: JSON.stringify(googleToken) }).toString(),
   }),
 })
 assert.equal(response.status, 200)
 const { localId } = await response.json()
 await db.collection('todaysFitTeacherRoles').doc(localId).set({ active: true })
-const site = 'http://127.0.0.1:4181'
 const server = httpServer(async (req, res) => {
   try {
     const url = new URL(req.url, site)
@@ -63,5 +64,5 @@ const vite = await createServer({
   mode: 'lms-emulator',
   server: { middlewareMode: true, ws: { server }, forwardConsole: false },
 })
-server.listen(4181, '127.0.0.1', () => console.log('Firebase 브라우저 검증 서버 ' + site))
+server.listen(port, '127.0.0.1', () => console.log('Firebase 브라우저 검증 서버 ' + site))
 process.on('SIGINT', () => server.close(() => { void vite.close().then(() => process.exit()) }))

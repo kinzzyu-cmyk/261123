@@ -1,6 +1,7 @@
 import { FieldValue } from 'firebase-admin/firestore'
 import { accessProject, assignedClass } from './accounts.mjs'
 import { isLocalImage } from '../../src/lms/imageRefs.js'
+import { feedbackResolution, needsResubmissionHistory, submissionHeaders } from './feedbackStatus.mjs'
 import {
   asDraft, assetIds, cleanDraft, conflict, denied, editable, HttpError, id,
   samePayload, stagePayloads, stages, statusForSave, statusForSubmit,
@@ -54,11 +55,11 @@ async function setActive(db, actor, { newProject = false, projectId = '' } = {})
 
 export async function projectDetail(db, actor, projectId) {
   const { ref, project } = await accessProject(db, actor, projectId)
+  const versions = submissionHeaders(ref)
   const [profile, group, docs, submissions, inbox] = await Promise.all([
     profileRef(db, project.ownerUid).get(), db.collection('todaysFitClasses').doc(project.classId).get(),
     db.getAll(...refsForStages(ref)),
-    ref.collection('submissions').orderBy('version', 'asc').select('version', 'status', 'submittedAt').get(),
-    readInbox(ref, actor, project),
+    versions, readInbox(ref, actor, project, versions),
   ])
   const student = profile.data()
   if (!student) denied()
@@ -69,29 +70,33 @@ export async function projectDetail(db, actor, projectId) {
       className: group.data()?.name ?? '', grade: student.grade ?? '', number: student.number ?? '',
     },
     draft: asDraft(project, payloads, student), stageData: payloads,
-    versions: rows(submissions),
+    versions: submissions,
   }
 }
 
-async function readInbox(ref, actor, project) {
+async function readInbox(ref, actor, project, knownVersions) {
   const [feedback, responses, evaluation, draftAssessment] = await Promise.all([
     ref.collection('feedback').orderBy('createdAt', 'desc').get(), ref.collection('responses').get(),
     ref.collection('assessments').doc('current').get(),
     actor.role === 'teacher' ? ref.collection('assessments').doc('draft').get() : null,
   ])
   const assessment = evaluation.data()
+  const items = rows(feedback)
+  const versions = needsResubmissionHistory(project, items) ? await (knownVersions ?? submissionHeaders(ref)) : []
   const studentResponses = new Map(rows(responses).map(item => [item.id, item]))
   return {
     project: summary(project),
     inboxVersion: project.inboxVersion ?? 0,
-    feedback: rows(feedback).map(item => ({ ...item, response: studentResponses.get(item.id) ?? null })),
+    feedback: items.map(item => ({ ...item, ...feedbackResolution(item, project, versions, assessment),
+      response: studentResponses.get(item.id) ?? null })),
     assessment: actor.role === 'teacher' ? draftAssessment?.data() ?? assessment ?? null : assessment?.published ? assessment : null,
   }
 }
 
-export async function projectInbox(db, actor, projectId, inboxVersion) {
+export async function projectInbox(db, actor, projectId, inboxVersion, submissionVersion) {
   const { ref, project } = await accessProject(db, actor, projectId)
-  if (inboxVersion === (project.inboxVersion ?? 0)) return { project: summary(project), unchanged: true }
+  if (inboxVersion === (project.inboxVersion ?? 0) && (submissionVersion === undefined || submissionVersion === project.submissionVersion))
+    return { project: summary(project), unchanged: true }
   return readInbox(ref, actor, project)
 }
 
