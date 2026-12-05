@@ -4,6 +4,7 @@ import { assessmentMetrics, assessmentScore, csvText, downloadExport, fetchClass
 import { printPortfolio } from '../printPortfolio.js'
 import { feedbackForVersions, submissionLabel, versionComparison } from './versionComparison.js'
 import { feedbackStatus } from './feedbackStatus.js'
+import { canAssessSubmission, rubricFromAssessment, rubricPointTotal } from './assessment.js'
 
 export { csvText } from './csvExport.js'
 
@@ -169,15 +170,16 @@ const panes = [
   ['assessment', 'ASSESSMENT', '과정 평가'], ['gallery', 'STYLE GALLERY', '작품 갤러리'], ['export', 'DATA EXPORT', 'CSV 내보내기'],
 ]
 const tabOptions = [...stageOptions.slice(1), ['versions', '수정 및 제출 이력']]
-function projectTable(students, projects) {
-  return `<div class="table-wrap"><table><thead><tr><th>학습자 코드</th><th>별명</th><th>진행률</th><th>상태</th><th>기록</th></tr></thead><tbody>
+function projectTable(students, projects, assessment = false) {
+  return `<div class="table-wrap"><table><thead><tr><th>학습자 코드</th><th>별명</th><th>진행률</th><th>상태</th><th>${assessment ? '개별 평가' : '기록'}</th></tr></thead><tbody>
   ${students.map(student => {
     const project = projects.find(row => row.id === student.activeProjectId)
     const progress = project?.progress ?? 0
     return `<tr><th scope="row">${escape(student.studentCode)}</th><td>${escape(student.alias || '—')}</td>
        <td><progress aria-label="학습 진행률" max="100" value="${progress}"></progress> ${progress}%</td>
        <td>${statusName(project?.status)}${student.active ? '' : ' · 비활성'}</td>
-       <td>${project ? action('학습 과정 열기', 'record', project.id) : '—'}</td></tr>`
+       <td>${assessment ? action('학생 평가 열기', 'assessment-student', student.uid)
+         : project ? action('학습 과정 열기', 'record', project.id) : '—'}</td></tr>`
   }).join('')}</tbody></table></div>`
 }
 
@@ -261,6 +263,7 @@ export function mountTeacher(root, { api, image, notice }) {
   let pane = 'overview', stage = 'brief', feedbackStage = 'brief', search = '', filter = '', credentials = [], gallery = []
   let loading = true, errorText = ''
   let batchText = ''
+  let assessedStudent = '', assessmentSelection = null
   const visibleStudents = () => data.students.filter(s => {
     const p = data.projects.find(item => item.id === s.activeProjectId)
     return (!filter || (p?.status ?? 'not_started') === filter) &&
@@ -318,18 +321,50 @@ export function mountTeacher(root, { api, image, notice }) {
       `<div class="lms-stack section-gap">${detail.feedback.map(item => feedbackCard(item)).join('')}</div>` +
       (edits ? card('피드백 수정 이력', edits.map(entry => `<p>${escape(date(entry.supersededAt))} · ${escape(entry.title)}</p><p class="lms-prose">${escape(entry.feedbackText)}</p>`).join('') || '<p>수정 이력이 없습니다.</p>') : '')
   }
-  function assessment() {
-    if (!rubric) return '<p>루브릭을 불러오는 중입니다.</p>'
-    const saved = detail.assessment?.submissionVersion === detail.project.submissionVersion ? detail.assessment : null
-    return `<div class="split">
-      ${card('학급 평가 영역과 배점', form('rubric', rubric.map((item, i) => input(`label${i}`, `영역 ${i + 1}`, item.label, true) +
-        label('배점', `<input name="points${i}" type="number" min="1" max="100" value="${item.points}" required>`)).join(''), '학급 루브릭 저장'))}
-      ${card('학생 평가', `<form data-lms-form="assessment">${rubric.map((item, i) => `<fieldset><legend>${escape(item.label)} · ${item.points}점 배점</legend>
+  function classRubric() {
+    const editor = rubric ? form('rubric', rubric.map((item, i) => `<div class="split">${input(`label${i}`, `영역 ${i + 1} 이름`, item.label, true)}
+      ${label(`영역 ${i + 1} 배점`, `<input name="points${i}" type="number" min="1" max="100" step="1" value="${escape(item.points)}" required>`)}</div>`).join('') +
+      `<p><strong>총 배점 <output data-lms-rubric-total aria-live="polite">${rubricPointTotal(rubric.map(item => item.points))}</output>점</strong></p>`, '학급 루브릭 저장')
+      : '<p>학급 평가 기준을 불러오지 못했습니다. 학급 현황을 새로고침해 주세요.</p>'
+    return card('A. 학급 평가 기준 설정', `<p class="notice">${escape(data.group?.name ?? groups.find(item => item.id === group)?.name)}</p>${editor}`)
+  }
+  function assessmentForm(saved, criteria, version) {
+    return `<p class="notice">평가 대상 제출 버전 <strong>${escape(version)}</strong>${saved?.published === true ? ' · 평가 공개됨' : saved ? ' · 평가 초안' : ''}</p>
+      <form data-lms-form="assessment">${criteria.map((item, i) => `<fieldset><legend>${escape(item.label)} · ${escape(item.points)}점 배점</legend>
         ${label('획득 점수', `<input name="score${i}" type="number" min="0" max="${item.points}" step="1" value="${escape(assessmentScore(saved?.entries?.[i]) ?? item.points)}" required>`)}
         ${area(`rationale${i}`, '평가 근거', saved?.entries?.[i]?.rationale, true)}</fieldset>`).join('')}
         ${area('finalFeedback', '최종 피드백', saved?.finalFeedback)}
         <div class="actions"><button class="button" type="submit" name="publish" value="false">평가 초안 저장</button>
-        <button class="button primary" type="submit" name="publish" value="true">평가 결과 공개</button></div></form>`)}</div>`
+        <button class="button primary" type="submit" name="publish" value="true">평가 결과 공개</button></div></form>`
+  }
+  function studentAssessment() {
+    const roster = visibleStudents()
+    const table = roster.length ? projectTable(roster, data.projects, true)
+      : `<p>${data.students.length ? '검색 조건에 맞는 학생이 없습니다.' : '등록된 학생이 없습니다.'}</p>`
+    const student = data.students.find(item => item.uid === assessedStudent)
+    if (!student) return card('B. 개별 학생 평가', table)
+    const projects = data.projects.filter(item => item.ownerUid === student.uid)
+    const summary = `<p class="notice"><strong>${escape(student.studentCode)} · ${escape(student.alias || '별명 미등록')}</strong></p>`
+    const projectOption = projects.length ? option('assessment-project', '학생의 프로젝트', [['', '프로젝트 선택'], ...projects.map(item =>
+      [item.id, `${item.projectTitle || '학습 프로젝트'} · ${date(item.createdAt)} · ${statusName(item.status)}`])], detail?.project.id ?? '') : ''
+    let editor = ''
+    if (!projects.length || detail?.project.status === 'not_started') editor = '<p>미시작 학생입니다. 평가할 프로젝트가 없습니다.</p>'
+    else if (!detail) editor = '<p>평가할 프로젝트를 선택하세요.</p>'
+    else if (!detail.versions.length) editor = '<p>아직 제출된 프로젝트가 없습니다. 제출 후 개별 평가를 할 수 있습니다.</p>'
+    else {
+      const { version, assessment: saved } = assessmentSelection ?? {}
+      editor = option('assessment-version', '제출 버전', [['', '제출 버전 선택'], ...detail.versions.map(item =>
+        [String(item.version), submissionLabel(item)])], version == null ? '' : String(version))
+      if (version && version !== detail.project.submissionVersion) {
+        editor += `<p>이전 제출 버전의 공개 평가입니다. 최신 제출 버전을 선택하면 평가를 작성할 수 있습니다.</p>${assessmentView(saved)}`
+      } else if (!canAssessSubmission(detail.project)) {
+        editor += `<p>학생이 제출 또는 재제출한 뒤 평가를 저장하고 공개할 수 있습니다.</p>${saved?.published === true ? assessmentView(saved) : ''}`
+      } else {
+        const criteria = rubricFromAssessment(saved) ?? rubric
+        if (assessmentSelection && criteria) editor += assessmentForm(saved, criteria, version)
+      }
+    }
+    return card('B. 개별 학생 평가', table + `<div class="section-gap" data-assessment-selection tabindex="-1">${summary}${projectOption}${editor}</div>`)
   }
   function exportButtons() {
     const scope = `${escape(data.group?.name ?? '학급 미선택')} · ${visibleStudents().length}명${search ? ` · 검색 “${escape(search)}”` : ''}${filter ? ` · 상태 ${statusName(filter)}` : ' · 전체 상태'}`
@@ -353,6 +388,7 @@ export function mountTeacher(root, { api, image, notice }) {
     else if (pane === 'students') body = accounts()
     else if (!group) body = '<p>담당 학급이 없습니다. 학생 관리에서 학급을 먼저 만드세요.</p>'
     else if (pane === 'overview') body = overview()
+    else if (pane === 'assessment') body = `<div class="lms-stack">${classRubric()}${studentAssessment()}</div>`
     else {
       const roster = projectTable(visibleStudents(), data.projects)
       if (pane === 'gallery') body = `<div class="lms-gallery">${gallery.map(item => card(escape(item.studentCode), `${item.imageId ?
@@ -363,7 +399,7 @@ export function mountTeacher(root, { api, image, notice }) {
         pane === 'records' ? `<div class="actions lms-tabs" aria-label="학생별 학습 단계">${tabOptions.map(([key, name]) => action(name, 'stage', key)).join('')}</div>
           ${stageView(detail, stage, compare)}${stage !== 'versions' ? action('학생에게 피드백 작성하기', 'new-feedback', stage) : ''}
           ${stage === 'board' ? '' : detail.feedback.filter(item => item.stageId === stage).map(item => feedbackCard(item, false, true)).join('')}` :
-        pane === 'feedback' ? feedbackView() : pane === 'assessment' ? assessment() : exportButtons()}`
+        pane === 'feedback' ? feedbackView() : exportButtons()}`
     }
     root.innerHTML = `<div class="actions lms-tabs" aria-label="교사 관리 메뉴">${panes.map(([key, en, ko]) =>
       `<button type="button" class="button${pane === key ? ' primary' : ''}" data-lms-action="pane" data-value="${key}" aria-pressed="${pane === key}"${loading ? ' disabled' : ''}>${en}<span>${ko}</span></button>`).join('')}</div>
@@ -372,8 +408,16 @@ export function mountTeacher(root, { api, image, notice }) {
     image(root, detail?.project.id)
   }
   async function refreshClass() {
-    data = group ? await api('classes.records', { classId: group }) : { students: [], projects: [] }
     rubric = null
+    if (!group) {
+      data = { students: [], projects: [] }
+      return
+    }
+    const scope = { classId: group }
+    const requests = [api('classes.records', scope).then(result => { data = result })]
+    if (pane === 'assessment') requests.push(api('rubric.get', scope).then(result => { rubric = result }))
+    const failure = (await Promise.allSettled(requests)).find(result => result.status === 'rejected')
+    if (failure) throw failure.reason
   }
   async function refreshDetail() {
     if (!detail) return
@@ -387,7 +431,19 @@ export function mountTeacher(root, { api, image, notice }) {
     compare = null
     editing = null
     edits = null
-    if (pane === 'assessment') rubric = await api('rubric.get', { classId: group })
+  }
+  async function selectAssessmentVersion(version) {
+    assessmentSelection = null
+    if (!detail?.versions.some(entry => entry.version === version)) return
+    const { assessment } = await api('assessments.get', { ...byProject(), submissionVersion: version })
+    assessmentSelection = { version, assessment }
+  }
+  async function openAssessmentProject(projectId) {
+    detail = null
+    assessmentSelection = null
+    if (!data.projects.some(project => project.id === projectId && project.ownerUid === assessedStudent)) return
+    await openRecord(projectId)
+    await selectAssessmentVersion(detail.project.submissionVersion)
   }
   async function run(operation) {
     if (loading) return
@@ -430,21 +486,34 @@ export function mountTeacher(root, { api, image, notice }) {
     if (command.startsWith('export-')) { void run(() => exportData(command)); return }
     void run(async () => {
       if (command === 'pane') {
+        if (pane !== value && value === 'assessment') {
+          assessedStudent = ''
+          assessmentSelection = null
+        }
         pane = value
         credentials = []
         if (pane === 'assessment' && group) rubric = await api('rubric.get', { classId: group })
         if (pane === 'gallery' && group) gallery = await api('classes.gallery', { classId: group })
       }
       if (command === 'refresh-class') {
+        const selected = assessmentSelection?.version
         await refreshClass()
         await refreshDetail()
-        if (pane === 'assessment') rubric = await api('rubric.get', { classId: group })
+        if (pane === 'assessment' && assessedStudent && detail)
+          await selectAssessmentVersion(detail.versions.some(entry => entry.version === selected) ? selected : detail.project.submissionVersion)
         if (pane === 'gallery') gallery = await api('classes.gallery', { classId: group })
       }
       if (command === 'record' || command === 'gallery-board') {
         await openRecord(value)
         stage = command === 'gallery-board' ? 'board' : 'brief'
         if (stage === 'board') compare = await api('projects.version', { ...byProject(), version: String(detail.project.submissionVersion) })
+      }
+      if (command === 'assessment-student') {
+        const student = data.students.find(item => item.uid === value)
+        if (!student) return
+        assessedStudent = student.uid
+        const projects = data.projects.filter(project => project.ownerUid === assessedStudent)
+        await openAssessmentProject(projects.find(project => project.id === student.activeProjectId)?.id ?? projects[0]?.id)
       }
       if (command === 'show-board') { pane = 'records'; stage = 'board'; compare = null }
       if (command === 'stage') { stage = value; compare = null }
@@ -459,19 +528,30 @@ export function mountTeacher(root, { api, image, notice }) {
       if (command === 'new-feedback') { pane = 'feedback'; feedbackStage = value; editing = null }
       if (command === 'feedback-edit') editing = detail.feedback.find(item => item.id === value)
       if (command === 'feedback-history') edits = await api('feedback.history', { ...byProject(), feedbackId: value })
+    }).then(() => {
+      if (command === 'assessment-student') root.querySelector('[data-assessment-selection]')?.focus()
     })
+  })
+  root.addEventListener('input', event => {
+    const rubricForm = event.target.form
+    if (rubricForm?.dataset.lmsForm !== 'rubric' || event.target.type !== 'number') return
+    const points = [...rubricForm.querySelectorAll('input[type="number"]')].map(input => input.value)
+    rubricForm.querySelector('[data-lms-rubric-total]').value = rubricPointTotal(points)
   })
   root.addEventListener('change', event => {
     if (event.target.name === 'classId') {
       group = event.target.value
       batchText = ''
       detail = null; compare = null; credentials = []; gallery = []; editing = null; edits = null
+      assessedStudent = ''; assessmentSelection = null; data = { students: [], projects: [] }
       void run(async () => {
         await refreshClass()
         if (pane === 'gallery' && group) gallery = await api('classes.gallery', { classId: group })
       })
     }
     if (event.target.name === 'record-project') void run(() => openRecord(event.target.value))
+    if (event.target.name === 'assessment-project') void run(() => openAssessmentProject(event.target.value))
+    if (event.target.name === 'assessment-version') void run(() => selectAssessmentVersion(Number(event.target.value)))
     if (event.target.name === 'studentCsv' && event.target.files?.[0]) {
       void event.target.files[0].text().then(value => {
         const target = event.target.form?.elements.students
@@ -514,14 +594,21 @@ export function mountTeacher(root, { api, image, notice }) {
           editing = null; edits = null; await refreshDetail()
           notice('피드백을 전달했습니다.'); break
         case 'rubric':
-          rubric = await api('rubric.save', { classId: group, rubric: rubric.map((_, i) => ({ label: values[`label${i}`], points: Number(values[`points${i}`]) })) }); break
-        case 'assessment':
-          await api('assessments.write', { ...byProject(), submissionVersion: detail.project.submissionVersion, levels: rubric.map((_, i) => ({
+          rubric = await api('rubric.save', { classId: group, rubric: rubric.map((_, i) => ({ label: values[`label${i}`], points: Number(values[`points${i}`]) })) })
+          notice('학급 루브릭을 저장했습니다.')
+          break
+        case 'assessment': {
+          const version = assessmentSelection?.version
+          const criteria = rubricFromAssessment(assessmentSelection?.assessment) ?? rubric
+          if (version !== detail?.project.submissionVersion || !canAssessSubmission(detail?.project) || !criteria) return
+          await api('assessments.write', { ...byProject(), submissionVersion: version, expectedRubric: criteria, levels: criteria.map((_, i) => ({
             score: Number(values[`score${i}`]), rationale: values[`rationale${i}`],
           })), finalFeedback: values.finalFeedback, publish: values.publish === 'true' })
           await refreshDetail()
+          await selectAssessmentVersion(version)
           notice(values.publish === 'true' ? '평가를 공개했습니다.' : '평가 초안을 저장했습니다.')
           break
+        }
       }
     })
   })

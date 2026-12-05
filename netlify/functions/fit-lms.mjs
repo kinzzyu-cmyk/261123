@@ -2,7 +2,7 @@ import { cert, initializeApp } from 'firebase-admin/app'
 import { getAuth } from 'firebase-admin/auth'
 import { getFirestore } from 'firebase-admin/firestore'
 import { assignedClass, checkStudentCodes, classesFor, createClass, identify, loginStudent, manageStudent, registerStudents } from '../lms/accounts.mjs'
-import { defaultRubric, feedbackHistory, respondFeedback, saveRubric, writeAssessment, writeFeedback } from '../lms/feedback.mjs'
+import { defaultRubric, feedbackHistory, readAssessmentVersion, respondFeedback, saveRubric, writeAssessment, writeFeedback } from '../lms/feedback.mjs'
 import { classExport } from '../lms/exports.mjs'
 import { classGallery, classRecords, listProjects, openProject, projectDetail, projectInbox, projectVersion, saveProject } from '../lms/projects.mjs'
 import { downloadAsset, removeAsset, uploadAsset, optionalBucket } from '../lms/assets.mjs'
@@ -93,6 +93,7 @@ export function createHandler(getServices = services) {
           return json(group.rubric ?? defaultRubric)
         }
         case 'rubric.save': return json(await saveRubric(db, actor, data))
+        case 'assessments.get': return json(await readAssessmentVersion(db, actor, data))
         case 'assessments.write': return json(await writeAssessment(db, actor, data))
         case 'asset.get': return await downloadAsset(deps, actor, data)
         case 'asset.remove': return json(await removeAsset(deps, actor, data))
