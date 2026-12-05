@@ -690,6 +690,108 @@ try {
   assert.deepEqual(errors, [], '데모 콘솔 오류')
   console.log('통과 · 홈 데모 시작, 10개 발표 활동, 가상 데이터 표기, A4 PDF, 초기화·종료, 학생 저장소 분리')
 
+  await call('Emulation.clearDeviceMetricsOverride')
+  await page(async () => {
+    const [{ mountTeacher }, { createProject }, { saveLabSnapshot }] = await Promise.all([
+      import('/src/lms/views.js'), import('/src/projectStore.js'), import('/src/fitLab.js'),
+    ])
+    const before = createProject()
+    before.brief = { impression: '재킷이 단정해 보이기를 원한다.', problem: '이동이 불편하다.', presentation: '짧은 발표' }
+    before.firstFit.imageId = 'local-version-fixture'
+    before.lab.history = [saveLabSnapshot(before, '2026-12-04T02:00:00Z')]
+    const after = structuredClone(before)
+    after.brief.problem = '포트폴리오를 들고 계단을 오를 때 밑단이 신발에 걸린다.\n걷는 조건을 다시 확인한다.'
+    after.brief.presentation = ''
+    after.brief.movement = '밑단을 줄여 보폭을 확보한다.'
+    const versions = [before, after, after].map((draft, index) => ({
+      id: `submission-${index + 1}`, version: index + 1, status: index ? 'resubmitted' : 'submitted', draft,
+      submittedAt: `2026-12-0${index + 3}T03:00:00Z`,
+    }))
+    const student = { uid: 'virtual-learner', studentCode: 'FIT-QA', alias: '가상 학생', active: true, activeProjectId: 'record' }
+    const project = { id: 'record', ownerUid: student.uid, currentStage: 'board', progress: 100, status: 'resubmitted' }
+    const group = { id: 'test-class', name: '가상 학급' }
+    const panel = Object.assign(document.createElement('div'), { id: 'version-test-teacher', className: 'lms-teacher' })
+    document.querySelector('#content').replaceChildren(panel)
+    window.qaVersionCalls = []
+    mountTeacher(panel, {
+      notice() {},
+      image() {},
+      async api(action, data) {
+        window.qaVersionCalls.push([action, data?.version])
+        if (action === 'classes.list') return [group]
+        if (action === 'classes.records') return { group, students: [student], projects: [project] }
+        if (action === 'projects.detail') return {
+          project, profile: student, draft: after, stageData: {}, versions,
+          feedback: [{ id: 'comment', stageId: 'studio', submissionVersion: 1, title: '계단 검사', feedbackText: '보폭을 확인하세요.',
+            response: { reason: '실제 보행으로 확인했어요.' } }],
+        }
+        if (action === 'projects.version') {
+          const { id, ...snapshot } = versions.find(record => record.id === data.version)
+          return snapshot
+        }
+        throw new Error(`예상하지 않은 비교 요청 ${action}`)
+      },
+    })
+  })
+  await until(() => query('#version-test-teacher [data-lms-action="record"]:not(:disabled)'), '가상 제출 이력')
+  await click('#version-test-teacher [data-lms-action="record"]')
+  await until(() => query('#version-test-teacher [data-value="versions"]:not(:disabled)'), '수정 및 제출 이력 탭')
+  await click('#version-test-teacher [data-value="versions"]')
+  await until(() => query('[data-lms-form="version-compare"] select[name="after"]'), '제출 버전 선택')
+  assert.equal(await get('[data-lms-form="version-compare"] [name="after"]'), 'submission-3')
+  await fill('[data-lms-form="version-compare"] [name="after"]', 'submission-2')
+  await click('[data-lms-form="version-compare"] button[type="submit"]')
+  await until(() => query('.version-table'), '항목별 비교표')
+  assert.equal(await get('[data-lms-form="version-compare"] [name="after"]'), 'submission-2')
+  const compared = await page(() => {
+    const table = document.querySelector('.version-table')
+    const brief = [...table.querySelectorAll('[data-version-stage="brief"] [data-version-status]')]
+    return {
+      headers: [...table.querySelectorAll('thead th strong')].map(node => node.textContent),
+      counts: [...document.querySelectorAll('[data-version-count]')].map(node => node.textContent),
+      rows: brief.map(row => [row.dataset.versionStatus, ...[...row.cells].slice(2).map(cell => cell.textContent)]),
+      feedback: document.querySelector('.version-feedback').textContent,
+      image: table.querySelector('img[data-image]')?.dataset.image,
+      nestedBoard: Boolean(table.querySelector('table, .style-board')),
+    }
+  })
+  assert.deepEqual(compared.headers, ['Version 1 · 최초 제출', 'Version 2 · 재제출'])
+  assert.match(compared.counts[0], /변경 항목 3개/)
+  assert.match(compared.counts[1], /유지 항목 [1-9]\d*개/)
+  assert.deepEqual(compared.rows.map(row => row[0]), ['unchanged', 'changed', 'removed', 'added'])
+  assert.equal(compared.rows[1][1], '이동이 불편하다.')
+  assert.match(compared.rows[1][2], /걸린다\.\n걷는 조건/)
+  assert.match(compared.feedback, /Version 1 당시 작성[\s\S]*보폭을 확인하세요\.[\s\S]*실제 보행으로 확인했어요\./)
+  assert.equal(compared.image, 'local-version-fixture')
+  assert.equal(compared.nestedBoard, false)
+  await click('[data-version-filter="changed"]')
+  assert.equal(await page(() => document.querySelectorAll('[data-version-status="unchanged"]:not([hidden])').length), 0)
+  assert.equal(await page(() => document.querySelector('[data-version-stage="lab"]').hidden), true)
+  await click('[data-version-expand]')
+  await until(() => query('.version-dialog[open] .version-table'), '전체 화면 비교')
+  assert.equal(await page(() => document.querySelector('.version-dialog [data-version-filter="changed"]').getAttribute('aria-pressed')), 'true')
+  await call('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true })
+  assert.ok(await page(() => {
+    const scroll = document.querySelector('.version-dialog .version-table-scroll')
+    return scroll.scrollWidth > scroll.clientWidth && document.documentElement.scrollWidth <= innerWidth
+  }))
+  await click('[data-version-filter="all"]')
+  assert.ok(await query('.version-dialog [data-version-status="unchanged"]:not([hidden])'))
+  await click('[data-version-close]')
+  await until(() => query('[data-version-results] .version-table'), '비교 화면 복귀')
+  await fill('[data-lms-form="version-compare"] [name="after"]', 'submission-3')
+  await click('[data-lms-form="version-compare"] button[type="submit"]')
+  await until(() => findText('Version 3 · 재제출'), '후속 재제출 버전 선택')
+  await until(() => page(() => document.querySelector('.version-table thead th:last-child strong')?.textContent === 'Version 3 · 재제출'), '세 번째 제출의 비교 열')
+  await fill('[data-lms-form="version-compare"] [name="before"]', 'submission-3')
+  await click('[data-lms-form="version-compare"] button[type="submit"]')
+  await until(() => findText('서로 다른 제출 버전을 선택하세요.'), '동일한 제출 비교 거절')
+  assert.deepEqual(await page(() => window.qaVersionCalls), [['classes.list', null], ['classes.records', null],
+    ['projects.detail', null], ['projects.version', 'submission-1'], ['projects.version', 'submission-2'],
+    ['projects.version', 'submission-1'], ['projects.version', 'submission-3']])
+  await call('Emulation.clearDeviceMetricsOverride')
+  console.log('통과 · 제출 3개 버전 선택, 변경·추가·삭제·유지, 피드백 연결, 전체 화면과 모바일 가로 스크롤')
+
   if (authSite) {
     await call('Emulation.clearDeviceMetricsOverride')
     await call('Page.navigate', { url: new URL('#home', authSite).href })
