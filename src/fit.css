@@ -346,6 +346,24 @@ tbody td:last-child { font-weight: 760; color: #4d5140; }
   *, *::before, *::after { animation-duration: .001ms !important; transition-duration: .001ms !important; scroll-behavior: auto !important; }
 }
 @page { size: A4 landscape; margin: 10mm; }
+@page fit-portfolio {
+  size: A4 landscape;
+  margin: 10mm;
+  @top-left {
+    content: var(--fit-print-header, none);
+    color: #6b2d40;
+    font: 600 8pt system-ui, sans-serif;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  @bottom-right {
+    content: counter(page) " / " counter(pages);
+    vertical-align: middle;
+    color: #6b2d40;
+    font: 700 9pt system-ui, sans-serif;
+  }
+}
 .lms-account { display: flex; align-items: center; justify-content: end; gap: .45rem .85rem; flex-wrap: wrap; font-size: .85rem; }
 .lms-account a, .lms-account button { color: inherit; text-underline-offset: .22em; }
 .lms-account button { background: transparent; border: 1px solid #ac8b94; padding: .35rem .6rem; }
@@ -436,7 +454,7 @@ tbody td:last-child { font-weight: 760; color: #4d5140; }
 
   body.printing-portfolio { background: white !important; }
   body.printing-portfolio > :not(.fit-print-root) { display: none !important; }
-  body.printing-portfolio > .fit-print-root { display: block !important; }
+  body.printing-portfolio > .fit-print-root { display: block !important; page: fit-portfolio; }
   .fit-print-root, .fit-print-root * { box-sizing: border-box; }
   .fit-print-document { color: #231e20; background: white; font: 10pt/1.42 var(--sans); }
   .print-page { width: 100%; min-width: 0; background: white; }
@@ -445,18 +463,22 @@ tbody td:last-child { font-weight: 760; color: #4d5140; }
   .print-page--portfolio .print-title { margin-bottom: 2mm; padding-bottom: 2mm; }
   .print-page--portfolio .print-title h1 { font-size: 20pt; }
   .print-page--portfolio .print-title h2 { font-size: 10pt; }
-  .print-page--portfolio > .print-facts > div { padding-block: .7mm; }
+  .print-page--portfolio > .print-facts { grid-template-columns: 1fr .9fr .7fr 2.2fr .85fr 1.55fr 1fr; column-gap: 0; margin-bottom: 2mm; }
+  .print-page--portfolio > .print-facts > div { display: block; padding: 1.2mm 2.2mm; border-bottom: .35mm solid #c9beb2; background: #f7f3ee; }
+  .print-page--portfolio > .print-facts dt { margin-bottom: .5mm; }
+  .print-page--portfolio > .print-facts dd { font-size: 9pt; }
+  .print-page--portfolio > .print-facts > div:nth-child(6) dd { font-variant-numeric: tabular-nums; }
   .print-page--portfolio .print-section > header { margin-bottom: 1mm; padding-bottom: 1mm; }
-  .print-page--process, .print-page--assessment { break-before: page; page-break-before: always; }
-  .print-title { display: flex; align-items: end; justify-content: space-between; gap: 8mm; margin: 0 0 4mm; padding: 0 0 3mm; border-bottom: .7mm solid #231e20; }
+  .print-page--process, .print-page--reflection, .print-page--assessment { break-before: page; page-break-before: always; }
+  .print-title { display: flex; align-items: end; justify-content: space-between; gap: 8mm; margin: 0 0 4mm; padding: 0 0 3mm; border-bottom: .7mm solid #231e20; break-inside: avoid; }
   .print-title p { margin: 0 0 1mm; color: #6b2d40; font-size: 9pt; font-weight: 800; letter-spacing: .16em; }
   .print-title h1 { margin: 0; font: 750 22pt/1.05 var(--serif); letter-spacing: -.04em; }
   .print-title h2 { margin: 1.2mm 0 0; font-size: 11pt; letter-spacing: .06em; }
-  .print-title > span { color: #6b2d40; font: 700 24pt/1 var(--serif); }
   .print-facts { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0 4mm; margin: 0; }
   .print-facts > div { display: grid; min-width: 0; grid-template-columns: minmax(24mm, 37%) minmax(0, 1fr); gap: 2mm; padding: 1.2mm 0; border-bottom: .2mm solid #d8cfc4; break-inside: avoid; page-break-inside: avoid; }
   .print-facts dt { color: #6b2d40; font-size: 8.5pt; font-weight: 750; }
   .print-facts dd { min-width: 0; margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+  .print-facts > .print-field--wide { grid-column: 1 / -1; }
   .print-section { min-width: 0; padding: 3mm; border: .25mm solid #c9beb2; background: white; break-inside: avoid; page-break-inside: avoid; }
   .print-section > header { display: flex; align-items: baseline; gap: 3mm; margin-bottom: 2mm; padding-bottom: 1.5mm; border-bottom: .25mm solid #c9beb2; break-inside: avoid; break-after: avoid; page-break-after: avoid; }
   .print-section > header p { margin: 0; color: #6b2d40; font-size: 8pt; font-weight: 800; letter-spacing: .08em; }
@@ -468,33 +490,54 @@ tbody td:last-child { font-weight: 760; color: #4d5140; }
   .print-compare-mark { display: grid; place-items: center; color: #6b2d40; font: 700 20pt/1 var(--serif); }
   .print-design-card { display: flex; flex-direction: column; border-top: .8mm solid #231e20; }
   .print-design-card:last-child { border-top-color: #6b2d40; }
-  .print-design-name { min-height: 6mm; margin: 0 0 2mm; font-weight: 750; }
-  .print-image { position: relative; display: grid; min-height: 40mm; height: 40mm; place-items: center; overflow: hidden; border: .25mm solid #d8cfc4; background: #f7f3ee; }
+  .print-design-name { min-height: 5mm; margin: 0 0 1mm; font-weight: 750; }
+  .print-image { position: relative; display: grid; min-height: 40mm; height: 40mm; place-items: center; overflow: hidden; border: .25mm solid #d8cfc4; background: #f7f3ee; break-inside: avoid; page-break-inside: avoid; }
   .print-image :is(img, svg) { position: absolute; inset: 0; display: block; width: 100%; height: 100%; margin: 0; object-fit: contain; }
   .print-image img[hidden] { display: none !important; }
   .print-image--sketch { background: #eee5da; }
   .print-image--empty { color: #777; border-style: dashed; }
   .print-design-card .palette { display: grid; grid-template-columns: repeat(2, 1fr); margin: 2mm 0; }
-  .print-design-card .palette i { height: 5mm; }
+  .print-design-card .palette-chip { display: flex; align-items: stretch; }
+  .print-design-card .palette-chip > div { min-width: 0; padding: .7mm 1mm; }
+  .print-design-card .palette i { flex: 0 0 3mm; height: auto; border: 0; }
+  .print-design-card .palette :is(small, strong) { font-size: 8pt; }
+  .print-color-code { display: block; font-weight: 500; font-variant-numeric: tabular-nums; }
   .print-design-card .print-facts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .print-design-layout { display: grid; grid-template-columns: minmax(0, .8fr) minmax(0, 1.2fr); gap: 3mm; align-items: start; }
   .print-design-details .print-facts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .print-design-details .print-facts > div { display: block; padding: .5mm 0; }
   .print-design-details .print-facts dt { margin-bottom: .4mm; }
   .print-design-details .print-facts + .print-facts { margin-top: 2mm; }
+  .print-design-details .print-facts + .print-facts > :last-child { grid-column: 1 / -1; }
   .print-redesign-section { break-inside: auto; page-break-inside: auto; }
-  .print-redesign { display: grid; grid-template-columns: minmax(0, .9fr) minmax(0, 1.1fr); gap: 4mm; }
-  .print-redesign > div > .print-facts { grid-template-columns: repeat(4, minmax(0, 1fr)); }
-  .print-redesign .print-facts > div { display: block; padding: .5mm 0; }
+  .print-redesign { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4mm; }
+  .print-redesign-details { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1mm 3mm; align-content: start; }
+  .print-redesign-details > :first-child { grid-column: 1 / -1; }
+  .print-redesign-details > .print-fact-group:has(.print-field--wide) { grid-column: 1 / -1; }
+  .print-redesign-details > :first-child .print-facts { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0 2mm; }
+  .print-redesign-details > :not(:first-child) .print-facts { grid-template-columns: 1fr; }
+  .print-redesign-section .print-fact-group h3 { margin: 0 0 .5mm; padding: .5mm 1mm; color: #6b2d40; background: #f1e8df; }
+  .print-redesign .print-facts > div { display: block; padding: .35mm 0; }
   .print-redesign .print-facts dt { margin-bottom: .4mm; }
-  .print-redesign .print-facts :is(dt, dd) { font-size: 8.6pt; }
-  .print-work { display: grid; grid-template-columns: minmax(34mm, .4fr) minmax(0, .6fr); gap: 2mm; break-inside: avoid; page-break-inside: avoid; }
+  .print-redesign .print-facts :is(dt, dd) { font-size: 8.6pt; line-height: 1.22; }
+  .print-redesign-continuation { margin-top: 2mm; font-size: 10.5pt; line-height: 1.48; }
+  .print-redesign-continuation .print-fact-group { margin-top: 1.5mm; }
+  .print-redesign-continuation .print-facts { display: block; }
+  .print-redesign-continuation .print-field { display: block; padding: .5mm 1mm 0; border: 0; break-inside: auto; }
+  .print-redesign-continuation .print-field dt { font-size: 9pt; break-after: avoid; }
+  .print-redesign-paragraph { padding-inline: 1mm; white-space: pre-wrap; }
+  .print-work { display: grid; grid-template-columns: minmax(54mm, 1fr) minmax(0, 1.25fr); gap: 2.5mm; break-inside: avoid; page-break-inside: avoid; }
   .print-work + .print-work { margin-top: 2mm; }
-  .print-work .print-image { height: 27mm; min-height: 27mm; }
-  .print-work .print-facts { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-  .print-process-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 2mm; align-items: start; }
-  .print-process-grid > .print-section { padding: 1.6mm; }
-  .print-process-grid > .print-wide { grid-column: 1 / -1; break-inside: auto; page-break-inside: auto; }
+  .print-work .print-image { height: 45mm; min-height: 45mm; }
+  .print-work .print-image--empty { height: 24mm; min-height: 24mm; }
+  .print-work .print-facts { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 2mm; }
+  .print-process-intro, .print-process-summary { display: grid; gap: 2mm; align-items: start; }
+  .print-process-intro { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .print-process-intro--wide-brief { grid-template-columns: minmax(0, 1.65fr) minmax(0, .95fr) minmax(0, 1fr); }
+  .print-process-intro--wide-brief > :first-child .print-facts { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .print-process-summary { grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr); gap: 4mm; }
+  .print-process-grid .print-section { padding: 1.6mm; }
+  .print-lab-section { margin-block: 2mm; break-inside: auto; page-break-inside: auto; }
   .print-process-grid .print-section > header { display: flex; flex-wrap: wrap; gap: .25mm 2mm; margin-bottom: .7mm; padding-bottom: .7mm; }
   .print-process-grid .print-section > header > * { break-inside: avoid; }
   .print-process-grid .print-section > header h2 { font-size: 11pt; }
@@ -502,20 +545,31 @@ tbody td:last-child { font-weight: 760; color: #4d5140; }
   .print-process-grid .print-facts > div { display: block; padding-block: .35mm; }
   .print-process-grid .print-facts dd { font-size: 9pt; line-height: 1.25; }
   .print-process-media { display: grid; grid-template-columns: minmax(19mm, .32fr) minmax(0, 1fr); gap: 2mm; align-items: start; }
-  .print-process-media .print-facts > :nth-child(n+7), .print-process-grid > :nth-child(3) .print-facts > :last-child { grid-column: 1 / -1; }
+  .print-process-media .print-facts > :nth-child(n+7), .print-process-intro > :last-child .print-facts > :last-child { grid-column: 1 / -1; }
   .print-process-grid .print-image { min-height: 28mm; height: 28mm; }
   .print-process-grid .print-experiment { display: grid; grid-template-columns: minmax(0, .9fr) minmax(0, 1.25fr) minmax(0, 1fr); gap: 0 2mm; }
+  .print-process-intro--wide-brief + .print-lab-section .print-experiment:not(:has(.print-flow)) { grid-template-columns: minmax(0, .9fr) minmax(0, 1.43fr) minmax(0, .82fr); }
+  .print-process-intro--wide-brief + .print-lab-section .table-wrap:nth-of-type(2) th:first-child { width: 20%; }
+  .print-process-intro--wide-brief + .print-lab-section .table-wrap:nth-of-type(2) th:last-child { width: 21%; }
   .print-process-grid .print-experiment > h3 { grid-column: 1 / -1; margin: 0; }
   .print-experiment .table-wrap { margin-block: .8mm; }
   .print-process-grid .print-experiment-notes .print-facts { grid-template-columns: 1fr; }
   .print-process-grid .print-experiment-notes .print-facts > div { display: inline; }
   .print-experiment-notes :is(dt, dd) { display: inline; }
   .print-experiment-notes dt::after { content: ' · '; }
-  .print-review-section { grid-column: span 2; break-inside: auto; page-break-inside: auto; }
-  .print-process-grid .print-review-section .print-facts { grid-template-columns: repeat(4, minmax(0, 1fr)); }
-  .print-review-section .print-facts > .print-long-reflection { grid-column: 1 / -1; break-inside: auto; }
+  .print-page--reflection { font-size: 10.5pt; line-height: 1.48; }
+  .print-page--reflection > .print-section { margin-top: 4mm; }
+  .print-page--reflection .print-facts { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 4mm; }
+  .print-page--reflection .print-facts > div { display: block; padding-block: 1mm; }
+  .print-page--reflection .print-facts dt { margin-bottom: .45mm; font-size: 9pt; }
+  .print-page--reflection .print-facts dd { font-size: 10.5pt; }
+  .print-feedback-section { break-inside: auto; page-break-inside: auto; }
+  .print-feedback-section .print-facts { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .print-feedback-section .print-facts > :last-child { grid-column: 1 / -1; }
   .print-experiment, .print-feedback { margin: 0 0 3mm; padding: 2mm; border: .2mm solid #d8cfc4; break-inside: avoid; page-break-inside: avoid; }
-  .print-experiment h3, .print-feedback h3 { break-after: avoid; page-break-after: avoid; }
+  .print-lab-section > .print-experiment:last-child { margin-bottom: 0; }
+  .fit-print-root :is(.print-title, h3, .print-flow > dt) { break-after: avoid; page-break-after: avoid; }
+  .print-feedback { border-inline-start: .6mm solid #6b2d40; }
   .print-experiment .print-facts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .fit-print-root .table-wrap { overflow: visible; }
   .fit-print-root table { width: 100%; table-layout: fixed; border-collapse: collapse; font-size: 8.7pt; }
@@ -525,9 +579,42 @@ tbody td:last-child { font-weight: 760; color: #4d5140; }
   .fit-print-root tr { break-inside: avoid; page-break-inside: avoid; }
   .fit-print-root tr.changed td, .fit-print-root tr.changed th { background: #f1dde3; }
   .fit-print-root .comparison-status::after { content: ' 항목'; }
-  .print-page--assessment .print-section { margin-top: 5mm; }
-  .print-assessment-meta { margin: 0 0 4mm; padding: 2mm 3mm; border-left: 1mm solid #6b2d40; background: #f1e8df; }
+  .print-page--assessment .print-section { margin-top: 5mm; font-size: 11pt; line-height: 1.55; }
+  .print-assessment-overview { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 42mm); margin-bottom: 4mm; border: .25mm solid #c9beb2; break-inside: avoid; }
+  .print-assessment-meta { padding: 1mm 3mm; background: #f7f3ee; }
+  .print-assessment-meta .print-facts { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .print-assessment-meta .print-field { display: block; padding-block: 1mm; }
+  .print-assessment-meta .print-field:nth-child(n+4) { border: 0; }
+  .print-assessment-score { display: grid; place-content: center; gap: 2mm; padding: 2mm 3mm; background: #6b2d40; color: white; font-size: 9pt; }
+  .print-assessment-score p { margin: 0; }
+  .print-assessment-score strong { display: block; font: 750 15pt/1.15 var(--sans); }
+  .print-assessment-table + .print-assessment-table { margin-top: 2mm; }
+  .fit-print-root .print-assessment-table :is(td, tbody th) { font-size: 10pt; }
   .print-assessment-table th:nth-child(1) { width: 24%; }
   .print-assessment-table th:nth-child(2), .print-assessment-table th:nth-child(3) { width: 10%; }
-  .fit-print-root :is(img, svg, .palette i, thead, tr.changed td, tr.changed th, .print-image--sketch, .print-assessment-meta) { print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+  .fit-print-root .print-continuation { font: inherit; border-collapse: separate; border-spacing: 0; }
+  .fit-print-root .print-continuation :is(td, th), .fit-print-root .print-continuation-heading th { text-align: start; white-space: normal; }
+  .fit-print-root .print-continuation td { padding: 0; border: 0; color: inherit; font-weight: inherit; white-space: pre-wrap; }
+  .fit-print-root .print-redesign-continuation .print-continuation td { white-space: normal; }
+  .fit-print-root :is(.print-continuation th, .print-continuation-heading th) { padding: 1mm 2mm; color: #6b2d40; background: #f1e8df; font: 700 9pt/1.3 var(--sans); }
+  .fit-print-root .print-continuation tbody tr { break-inside: auto; page-break-inside: auto; }
+  .fit-print-root :is(.print-prose, .print-facts dd, .print-assessment-table td) { orphans: 2; widows: 2; }
+  .fit-print-root :is(.print-flow, .print-section:has(.print-flow), .print-feedback:has(.print-flow), .print-experiment:has(.print-flow), .print-work:has(.print-flow)) {
+    break-inside: auto;
+    page-break-inside: auto;
+  }
+  /* Let long answers flow in normal blocks so the browser can break them between lines. */
+  .fit-print-root :is(.print-facts, .print-design-compare, .print-design-layout, .print-design-card, .print-redesign, .print-redesign-details, .print-work, .print-process-media, .print-experiment):has(.print-flow),
+  :is(.print-process-intro, .print-process-summary):has(.print-flow), .print-facts > .print-flow { display: block; }
+  .print-design-compare:has(.print-flow) .print-compare-mark { display: none; }
+  .print-design-layout:has(.print-flow) .print-design-visual, .print-work:has(.print-flow) .print-image, .print-process-media:has(.print-flow) .print-image { max-width: 60mm; }
+  :is(.print-process-intro, .print-process-summary):has(.print-flow) > .print-section,
+  .print-redesign:has(.print-flow) .print-fact-group,
+  .print-design-compare:has(.print-flow) > .print-section { margin-bottom: 2mm; }
+  .print-process-grid .print-experiment-notes .print-facts > .print-flow,
+  .print-experiment-notes .print-flow :is(dt, dd) { display: block; }
+  .fit-print-root :is(img, svg, .palette i, thead, tr.changed td, tr.changed th, .print-image--sketch, .print-assessment-meta, .print-assessment-score, .print-page--portfolio > .print-facts > div, .print-fact-group h3) {
+    print-color-adjust: exact;
+    -webkit-print-color-adjust: exact;
+  }
 }
