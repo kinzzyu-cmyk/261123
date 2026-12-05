@@ -1,5 +1,5 @@
 import { accessProject, assignedClass } from './accounts.mjs'
-import { imageId, denied, feedbackTypes, id, invalid, stages, text } from './model.mjs'
+import { conflict, imageId, denied, feedbackTypes, id, invalid, stages, text } from './model.mjs'
 import { assertStudent, profileRef, serverTime } from './projects.mjs'
 import { isLocalImage } from '../../src/lms/imageRefs.js'
 import { FieldValue } from 'firebase-admin/firestore'
@@ -14,13 +14,20 @@ export async function writeFeedback(db, actor, data) {
   const value = {
     stageId, feedbackType, teacherUid: actor.uid, title: text(data.title, 120, true),
     feedbackText: text(data.feedbackText, 3000, true), revisionRequested: data.revisionRequested === true,
-    resubmitRequired: data.resubmitRequired === true, readAt: null, updatedAt: serverTime(),
+    resubmitRequired: data.resubmitRequired === true,
+    readAt: null, updatedAt: serverTime(),
   }
   return db.runTransaction(async tx => {
     const [root, old] = await tx.getAll(ref, feedback)
     if (root.data()?.classId !== project.classId || (data.feedbackId && (!old.exists || old.data().teacherUid !== actor.uid))) denied()
     if (old.exists) tx.create(feedback.collection('edits').doc(), { ...old.data(), supersededAt: serverTime() })
-    tx.set(feedback, { ...value, createdAt: old.data()?.createdAt ?? serverTime() })
+    tx.set(feedback, {
+      ...value,
+      ...(old.exists
+        ? (old.data().submissionVersion == null ? {} : { submissionVersion: old.data().submissionVersion })
+        : { submissionVersion: root.data().submissionVersion ?? 0 }),
+      createdAt: old.data()?.createdAt ?? serverTime(),
+    })
     tx.update(ref, {
       lastFeedbackAt: serverTime(),
       inboxVersion: FieldValue.increment(1),
@@ -88,20 +95,37 @@ export async function writeAssessment(db, actor, data) {
   const { ref, project } = await accessProject(db, actor, data.projectId)
   const group = await assignedClass(db, actor, project.classId)
   const rubric = group.rubric ?? defaultRubric
-  if (!Array.isArray(data.levels) || data.levels.length !== 4) invalid('네 영역의 수준과 근거를 입력하세요.')
+  if (!Array.isArray(data.levels) || data.levels.length !== rubric.length) invalid('각 영역의 점수와 근거를 입력하세요.')
   const entries = data.levels.map((item, i) => {
-    if (![1, 2, 3, 4].includes(item.level)) invalid('평가 수준은 1–4 중 하나여야 합니다.')
-    return { ...rubric[i], level: item.level, rationale: text(item.rationale, 1600, true) }
+    const score = Number(item.score ?? item.level)
+    if (!Number.isInteger(score) || score < 0 || score > rubric[i].points) invalid('평가 점수는 0점부터 영역 배점 사이의 정수여야 합니다.')
+    return { ...rubric[i], score, level: score, rationale: text(item.rationale, 1600, true) }
   })
   const finalFeedback = text(data.finalFeedback ?? '', 3000)
   const published = data.publish === true
   await db.runTransaction(async tx => {
+    const currentRef = ref.collection('assessments').doc('current')
     const root = (await tx.get(ref)).data()
     if (!root.submissionVersion || !['submitted', 'resubmitted', 'completed'].includes(root.status)) invalid('제출된 버전을 먼저 확인하세요.')
-    const snapshot = { entries, finalFeedback, teacherUid: actor.uid, published, submissionVersion: root.submissionVersion, updatedAt: serverTime() }
+    if (root.submissionVersion !== (data.submissionVersion ?? project.submissionVersion)) conflict('제출 버전이 바뀌었습니다. 최신 기록을 다시 열어 주세요.')
+    if (published) {
+      const previous = (await tx.get(currentRef)).data()
+      if (previous?.published === true && previous.submissionVersion !== root.submissionVersion) {
+        const knownVersion = Number.isInteger(previous.submissionVersion) && previous.submissionVersion > 0
+        const archiveRef = ref.collection('assessmentResults').doc(knownVersion ? String(previous.submissionVersion) : 'legacy-unversioned')
+        if (!(await tx.get(archiveRef)).exists) tx.create(archiveRef, previous)
+      }
+    }
+    const totalScore = entries.reduce((sum, item) => sum + item.score, 0)
+    const maxScore = entries.reduce((sum, item) => sum + item.points, 0)
+    const snapshot = {
+      entries, totalScore, maxScore, percentage: maxScore ? Math.round(totalScore / maxScore * 10000) / 100 : 0,
+      finalFeedback, teacherUid: actor.uid, published, submissionVersion: root.submissionVersion, updatedAt: serverTime(),
+    }
     tx.set(ref.collection('assessments').doc('draft'), snapshot)
     if (published) {
-      tx.set(ref.collection('assessments').doc('current'), { ...snapshot, publishedAt: serverTime() })
+      tx.set(currentRef, { ...snapshot, publishedAt: serverTime() })
+      tx.set(ref.collection('assessmentResults').doc(String(root.submissionVersion)), { ...snapshot, publishedAt: serverTime() })
       tx.update(ref, { status: 'completed', revision: root.revision + 1, updatedAt: serverTime(), inboxVersion: FieldValue.increment(1) })
     }
   })

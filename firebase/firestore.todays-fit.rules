@@ -103,6 +103,11 @@ service cloud.firestore {
           (assessment == 'current' && resource.data.published == true && fitProjectScope(fitProject(projectId)));
         allow list, write: if false;
       }
+      match /assessmentResults/{version} {
+        allow read: if fitAssigned(fitProject(projectId).classId) ||
+          (resource.data.published == true && fitStudent(fitProject(projectId).ownerUid, fitProject(projectId).classId));
+        allow write: if false;
+      }
     }
     match /todaysFitCredentials/{code} { allow read, write: if false; }
     match /todaysFitTeacherRoles/{uid} { allow read, write: if false; }

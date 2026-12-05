@@ -14,6 +14,7 @@ export const stageData = docs => Object.fromEntries(docs.filter(doc => doc.exist
 export function rows(snapshot) { return snapshot.docs.map(doc => ({ ...doc.data(), id: doc.id })) }
 const summary = p => ({
   id: p.id, ownerUid: p.ownerUid, studentCode: p.studentCode, classId: p.classId, currentStage: p.currentStage,
+  projectTitle: p.projectTitle ?? '',
   progress: p.progress, status: p.status, revision: p.revision, submissionVersion: p.submissionVersion,
   createdAt: p.createdAt, updatedAt: p.updatedAt, lastAccessAt: p.lastAccessAt, submittedAt: p.submittedAt ?? null,
   startedAt: p.startedAt ?? null, lastFeedbackAt: p.lastFeedbackAt ?? null,
@@ -53,8 +54,9 @@ async function setActive(db, actor, { newProject = false, projectId = '' } = {})
 
 export async function projectDetail(db, actor, projectId) {
   const { ref, project } = await accessProject(db, actor, projectId)
-  const [profile, docs, submissions, inbox] = await Promise.all([
-    profileRef(db, project.ownerUid).get(), db.getAll(...refsForStages(ref)),
+  const [profile, group, docs, submissions, inbox] = await Promise.all([
+    profileRef(db, project.ownerUid).get(), db.collection('todaysFitClasses').doc(project.classId).get(),
+    db.getAll(...refsForStages(ref)),
     ref.collection('submissions').orderBy('version', 'asc').select('version', 'status', 'submittedAt').get(),
     readInbox(ref, actor, project),
   ])
@@ -62,7 +64,10 @@ export async function projectDetail(db, actor, projectId) {
   if (!student) denied()
   const payloads = stageData(docs)
   return {
-    ...inbox, profile: { alias: student.alias, studentCode: student.studentCode, classId: student.classId },
+    ...inbox, profile: {
+      alias: student.alias, studentCode: student.studentCode, classId: student.classId,
+      className: group.data()?.name ?? '', grade: student.grade ?? '', number: student.number ?? '',
+    },
     draft: asDraft(project, payloads, student), stageData: payloads,
     versions: rows(submissions),
   }
