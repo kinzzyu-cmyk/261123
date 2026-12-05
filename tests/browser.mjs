@@ -394,11 +394,18 @@ try {
     await mkdir(directory, { recursive: true })
     const assessment = JSON.parse(await readFile(join(directory, 'assessment-fixture.json'), 'utf8'))
     let fullPageCount
-    for (const [name, option, long] of [
+    for (const [name, option, long, variant] of [
       ['01-portfolio', 'portfolio', false], ['02-full', 'full', false],
-      ['03-full-assessment', 'full-assessment', false], ['04-long-record', 'full', true],
+      ['03-full-assessment', 'full-assessment', false],
+      ['04-realistic-portfolio', 'portfolio', false, 'realistic'], ['05-realistic-full', 'full', false, 'realistic'],
+      ['06-realistic-assessment', 'full-assessment', false, 'realistic'], ['07-pagination-stress', 'full-assessment', true, 'stress'],
+      ['edge-cases/long-record', 'full', true], ['edge-cases/no-image-private', 'full', false, 'private'],
+      ['edge-cases/realistic-no-image-private', 'full', false, 'realistic-private'],
     ]) {
-      await page(async (assessment, long) => {
+      const classroom = variant === 'realistic' || variant === 'realistic-private'
+      const noImages = variant === 'private' || variant === 'realistic-private'
+      const aspect = { '04-realistic-portfolio': [180, 270], '05-realistic-full': [300, 180], '06-realistic-assessment': [220, 220] }[name]
+      const sampleData = await page(async (assessment, long, variant, aspect, classroom, noImages) => {
         const { createDemoSession } = await import('/src/demo.js')
         const { printPortfolio } = await import('/src/printPortfolio.js')
         const { saveLabSnapshot } = await import('/src/fitLab.js')
@@ -424,29 +431,80 @@ try {
             finalReflection: '추천안을 동작으로 검증하겠다.',
           })
         }
-        project.lab.history = Array.from({ length: long ? 4 : 1 }, (_, index) =>
-          saveLabSnapshot(project, new Date(Date.UTC(2026, 11, 4, index)).toISOString()))
+        const longLines = (label, count) => Array.from({ length: count }, (_, i) => `${label} ${String(i + 1).padStart(2, '0')} 보행 중 여유를 확인한다.`).join('\n')
+        const observation = project.lab.observation
+        project.lab.history = Array.from({ length: variant === 'stress' ? 8 : long ? 4 : classroom ? 3 : 1 }, (_, index) => {
+          project.lab.observation = variant === 'stress' && index === 2 ? longLines('실험 관찰', 50) : observation
+          const record = saveLabSnapshot(project, new Date(Date.UTC(2026, 11, 4, index)).toISOString())
+          project.lab.observation = observation
+          return record
+        })
         if (long) project.review.finalReflection = ('작품을 운반할 때 팔을 올려 소매와 밑단의 여유를 확인한다.\n').repeat(24) + '장문 기록 끝'
+        const feedback = []
+        if (classroom) {
+          const { realisticPrintRecord } = await import('/tests/printRecords.mjs')
+          const record = realisticPrintRecord()
+          for (const [value, min, max] of [
+            ...Object.values(record.brief).map(value => [value, 100, 200]),
+            ...[record.revision, record.teacher, record.response, record.reflection].map(value => [value, 300, 500]),
+            ...record.rationales.map(value => [value, 200, 300]), [record.finalFeedback, 450, 550],
+          ]) if (value.length < min || value.length > max) throw new Error(`수업 기록 테스트 분량 ${value.length}자 (${min}~${max})`)
+          Object.assign(project.brief, record.brief)
+          project.studio.replaceReason = record.revision
+          project.review.finalReflection = record.reflection
+          feedback.push({ title: '리허설 확인', feedbackType: '교사', feedbackText: record.teacher,
+            response: { insight: '수정별 근거를 구분해야 한다.', adoption: '반영', change: '팬츠와 재킷을 따로 비교했다.', reason: record.response } })
+          assessment.entries.forEach((entry, index) => { entry.rationale = record.rationales[index] })
+          assessment.finalFeedback = record.finalFeedback
+        }
+        if (noImages) {
+          project.firstFit.imageId = project.studio.imageId = project.studio.works[0].imageId = ''
+          assessment = { ...assessment, published: false, finalFeedback: '비공개 확인 문장' }
+        }
+        if (variant === 'stress') {
+          project.brief.problem = longLines('의뢰 조건', 60)
+          project.studio.replaceReason = longLines('재설계 근거', 58)
+          project.review.needsTest = `CLO-PATTERN-${'REVISION'.repeat(65)}\n#A1978A`
+          feedback.push(
+            { title: '착용 점검', feedbackType: '교사', feedbackText: '계단에서 다시 확인한다.\n보폭을 비교한다.',
+              response: { adoption: '반영', reason: '계단 동작에서 밑단이 걸렸기 때문이다.' } },
+            { title: '교사 장문 기록', feedbackType: '교사', feedbackText: longLines('교사 피드백', 65),
+              response: { adoption: '반영', reason: longLines('반영 이유', 65) } },
+          )
+          assessment.entries[0].rationale = longLines('평가 근거', 85)
+          assessment.finalFeedback = longLines('공개 최종 피드백', 65)
+        }
+        if (aspect) {
+          const imageId = project.studio.works[0].imageId
+          const source = await (await demo.getImage(imageId)).text()
+          const svg = new DOMParser().parseFromString(source, 'image/svg+xml').documentElement
+          svg.setAttribute('width', aspect[0])
+          svg.setAttribute('height', aspect[1])
+          await demo.putImage(imageId, new Blob([svg.outerHTML], { type: 'image/svg+xml' }))
+        }
         window.qaPrinted = false
         const badge = Object.assign(document.createElement('div'), { id: 'qa-netlify-badge', textContent: 'Powered by Netlify' })
         document.body.append(badge)
         void printPortfolio({
           project, context: { ...project.learner, studentCode: project.learner.code, className: '가상 학급', projectTitle: '작품전 발표 의복',
-            submissionVersion: 1, submittedAt: '2026-12-04T15:01:02Z', status: 'completed', assessment },
+            submissionVersion: 1, submittedAt: '2026-12-04T15:01:02Z', status: 'completed', assessment, feedback },
           async hydrate(root) {
             await Promise.all(Array.from(root.querySelectorAll('img[data-image]'), async img => {
-              img.src = URL.createObjectURL(await demo.getImage(img.dataset.image))
+              img.src = img.dataset.printUrl = URL.createObjectURL(await demo.getImage(img.dataset.image))
               img.hidden = false
             }))
           },
         })
-      }, assessment, long)
+        return { project, feedback, assessment }
+      }, assessment, long, variant, aspect, classroom, noImages)
+      if (noImages) assert.equal(await page(() => document.querySelector('[value="full-assessment"]').disabled), true)
       await click(`.print-options-dialog input[value="${option}"]`)
       await click('.print-options-dialog button[value="print"]')
       await until(() => page(() => window.qaPrinted), name)
       await call('Emulation.setEmulatedMedia', { media: 'print' })
       const evidence = await page(() => {
         const root = document.querySelector('.fit-print-root')
+        const work = root.querySelector('.print-work img')
         const designs = [...root.querySelectorAll('.print-design-visual .print-image')].map(box => {
           const image = box.firstElementChild
           return { width: box.offsetWidth, height: box.offsetHeight, fit: getComputedStyle(image).objectFit }
@@ -455,36 +513,68 @@ try {
           badge: getComputedStyle(document.querySelector('#qa-netlify-badge')).display,
           app: getComputedStyle(document.querySelector('.shell')).display,
           designs, images: [...root.querySelectorAll('img')].map(img => img.naturalWidth),
-          process: root.querySelectorAll('.print-process-grid > .print-section').length,
+          work: work && { size: [work.naturalWidth, work.naturalHeight], height: work.parentElement.offsetHeight, fit: getComputedStyle(work).objectFit },
+          process: root.querySelectorAll('.print-process-grid .print-section, .print-process-summary .print-section').length,
           experiments: root.querySelectorAll('.print-experiment').length,
-          assessment: [...root.querySelectorAll('.print-assessment-table tfoot :is(th, td)')].map(cell => cell.textContent),
+          assessment: [...root.querySelectorAll('.print-assessment-score strong')].map(cell => cell.textContent),
           score: [...root.querySelectorAll('.print-assessment-table tbody tr')].map(row => row.cells[1].textContent),
           longText: root.textContent.includes('장문 기록 끝'),
+          title: document.title,
+          imageFallbacks: [...root.querySelectorAll('.print-image--empty')].filter(box => box.textContent.includes('등록된 이미지 없음')).length,
+          privateText: root.textContent.includes('비공개 확인 문장'),
+          changeRows: root.querySelectorAll('tr.changed').length,
+          feedback: root.querySelectorAll('.print-feedback').length,
+          reflection: root.querySelectorAll('.print-page--reflection > section:last-child h2').length,
+          continuation: [...root.querySelectorAll('.print-continuation thead, .print-continuation-heading')].map(header => header.textContent.trim()),
         }
       })
       assert.equal(evidence.badge, 'none')
       assert.equal(evidence.app, 'none')
       assert.ok(evidence.images.every(width => width > 0))
-      assert.deepEqual(evidence.designs[0], evidence.designs[1])
-      assert.equal(evidence.designs[1].fit, 'contain')
+      if (!noImages) {
+        assert.deepEqual(evidence.designs[0], evidence.designs[1])
+        assert.equal(evidence.designs[1].fit, 'contain')
+        assert.equal(evidence.work.height, Math.round(45 * 96 / 25.4))
+        assert.equal(evidence.work.fit, 'contain')
+        if (aspect) assert.deepEqual(evidence.work.size, aspect)
+      }
       assert.equal(evidence.process, option === 'portfolio' ? 0 : 6)
-      assert.equal(evidence.experiments, option === 'portfolio' ? 0 : long ? 4 : 1)
-      assert.deepEqual(evidence.assessment, option === 'full-assessment' ? ['총점', '15', '16', '93.75%'] : [])
+      assert.equal(evidence.experiments, option === 'portfolio' ? 0 : variant === 'stress' ? 8 : long ? 4 : classroom ? 3 : 1)
+      assert.equal(evidence.changeRows > 0, option !== 'portfolio')
+      assert.deepEqual(evidence.assessment, option === 'full-assessment' ? ['15 / 16', '93.75%'] : [])
       if (option === 'full-assessment') assert.deepEqual(evidence.score, ['4', '4', '4', '3'])
       assert.equal(evidence.longText, long)
+      const type = { portfolio: 'PORTFOLIO', full: 'LEARNING_PROCESS', 'full-assessment': 'ASSESSMENT' }[option]
+      assert.match(evidence.title, new RegExp(`^TODAYS_FIT_FIT-QA-001_v1_\\d{8}_${type}$`))
+      assert.equal(evidence.privateText, false)
+      assert.equal(evidence.feedback, option === 'portfolio' ? 0 : variant === 'stress' ? 2 : classroom ? 1 : 0)
+      assert.equal(evidence.reflection, option === 'portfolio' ? 0 : 1)
+      if (variant === 'stress') {
+        for (const title of [
+          '자작 의상 재설계 — 수정 근거', '의뢰 조건 분석', 'A/B 비교 실험 — 실험 3',
+          '교사 피드백', '학생 피드백 반영 이유', '교사 평가 결과 —', '교사 최종 피드백',
+        ]) assert.ok(evidence.continuation.some(header => header.includes(title) && header.includes('(계속)')), title)
+      }
+      if (noImages) {
+        assert.deepEqual(evidence.images, [])
+        assert.equal(evidence.imageFallbacks, 3)
+      }
       const sample = await call('Page.printToPDF', { preferCSSPageSize: true, printBackground: true })
       const bytes = Buffer.from(sample.data, 'base64')
       const sampleText = bytes.toString('latin1')
       assert.match(sampleText, /\/MediaBox\s*\[0 0 84[0-9](?:\.\d+)? 59[0-9](?:\.\d+)?\]/)
       const pages = (sampleText.match(/\/Type\s*\/Page\b/g) ?? []).length
-      if (option === 'portfolio') assert.equal(pages, 1)
-      if (option === 'full' && !long) {
-        assert.ok(pages >= 2)
+      if (option === 'portfolio' && !variant) assert.equal(pages, 1)
+      if (option === 'full' && !long && !variant) {
+        assert.equal(pages, 3)
         fullPageCount = pages
       }
-      if (option === 'full-assessment') assert.equal(pages, fullPageCount + 1)
+      if (option === 'full-assessment' && !variant) assert.equal(pages, fullPageCount + 1)
       if (long) assert.ok(pages > fullPageCount)
+      await mkdir(dirname(join(directory, name)), { recursive: true })
       await writeFile(join(directory, name + '.pdf'), bytes)
+      if (classroom || variant === 'stress')
+        await writeFile(join(directory, name + '.json'), JSON.stringify(sampleData, null, 2), 'utf8')
       console.log('PDF', name, pages, JSON.stringify(evidence))
       await call('Emulation.setEmulatedMedia', { media: '' })
       await page(() => { window.dispatchEvent(new Event('afterprint')); document.querySelector('#qa-netlify-badge').remove() })

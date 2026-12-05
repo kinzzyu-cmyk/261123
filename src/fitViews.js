@@ -117,10 +117,11 @@ export function comparisonTable(rows, a = '조건 A', b = '조건 B') {
     </tbody></table></div>`
 }
 
-export function palette(main, accent) {
-  return `<div class="palette">${[[main, '주조색'], [accent, '강조색']].map(([color, name]) =>
-    `<div class="palette-chip"><i aria-hidden="true" style="--swatch:${swatchColor(color)}"></i><div><small>${name}</small><strong>${escape(color)}</strong></div></div>`
-  ).join('')}</div>`
+export function palette(main, accent, { showHex = false } = {}) {
+  return `<div class="palette">${[[main, '주조색'], [accent, '강조색']].map(([color, name]) => {
+    const hex = showHex && colorSamples.get(color)
+    return `<div class="palette-chip"><i aria-hidden="true" style="--swatch:${swatchColor(color)}"></i><div><small>${name}</small><strong>${escape(color)}${hex ? ` <span class="print-color-code">${hex}</span>` : ''}</strong></div></div>`
+  }).join('')}</div>`
 }
 
 export function lookSketch(look) {
