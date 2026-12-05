@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
+import { randomBytes } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -891,7 +892,46 @@ try {
     await submitForm('class-create')
     await until(() => query('[data-lms-form="student-batch"] button:not(:disabled)'), '교사 일괄 등록 폼')
     const classId = await get('select[name="classId"]')
-    const suffix = Date.now().toString(36).slice(-2).toUpperCase()
+    const rubricField = name => `[data-lms-form="rubric"] [name="${name}"]`
+    const rubricTotal = () => page(() => document.querySelector('[data-lms-rubric-total]')?.value)
+    const rubricReady = () => query('[data-lms-form="rubric"] button:not(:disabled)')
+    const courseCriteria = '패션디자인 의뢰 조건 해석'
+    await pane('assessment')
+    await until(rubricReady, '빈 학급에서도 평가 기준 설정')
+    assert.equal(await rubricTotal(), '16')
+    assert.ok(await findText('등록된 학생이 없습니다.'))
+    await fill(rubricField('label0'), courseCriteria)
+    await fill(rubricField('points0'), '5')
+    assert.equal(await rubricTotal(), '17')
+    await submitForm('rubric')
+    await until(rubricReady, '빈 학급 루브릭 저장')
+    await press('refresh-class')
+    await until(rubricReady, '학급 새로고침 뒤 루브릭 복원')
+    assert.equal(await get(rubricField('label0')), courseCriteria)
+    assert.equal(await rubricTotal(), '17')
+    await page(() => { window.qaBeforeRubricReload = true })
+    await call('Page.reload')
+    await until(() => page(() => !window.qaBeforeRubricReload), '교사 페이지 새로고침')
+    await until(() => query('[data-lms-action="pane"][data-value="assessment"]:not(:disabled)'), '새로고침 후 교사 세션')
+    if (await get('select[name="classId"]') !== classId) await fill('select[name="classId"]', classId)
+    await until(() => query('[data-lms-action="pane"][data-value="assessment"]:not(:disabled)'), '새로고침 후 학급 복원')
+    await pane('assessment')
+    await until(rubricReady, '새로고침 후 저장된 학급 기준')
+    assert.equal(await get(rubricField('label0')), courseCriteria)
+    assert.equal(await rubricTotal(), '17')
+    await pane('students')
+    await fill('[data-lms-form="class-create"] [name="name"]', '브라우저 통합 검증 별도 학급')
+    await fill('[data-lms-form="class-create"] [name="prefix"]', 'UQ' + Date.now().toString().slice(-8))
+    await submitForm('class-create')
+    await until(async () => (await get('select[name="classId"]')) !== classId && await query('[data-lms-form="student-batch"] button:not(:disabled)'), '다른 학급 선택')
+    await pane('assessment')
+    await until(rubricReady, '다른 학급의 평가 기준')
+    assert.equal(await rubricTotal(), '16')
+    await fill('select[name="classId"]', classId)
+    await until(async () => (await get(rubricField('label0'))) === courseCriteria, '평가 메뉴에서 학급 전환 시 개별 루브릭 복원')
+    assert.equal(await rubricTotal(), '17')
+    await pane('students')
+    const suffix = randomBytes(4).toString('hex').toUpperCase()
     const csv = `studentCode,displayName\nFIT-Q${suffix}A,UI 학습자 A\nFIT-Q${suffix}B,UI 학습자 B`
     await fill('[data-lms-form="student-batch"] [name="students"]', csv)
     await submitForm('student-batch')
@@ -899,6 +939,10 @@ try {
     const secrets = await page(() => [...document.querySelector('.lms-credentials li').children].map(el => el.textContent))
     const [code, pin] = secrets
     assert.ok(/^\d{12}$/.test(pin), '발급된 PIN 형식')
+    const selectAssessmentStudent = () => page(code => {
+      const row = [...document.querySelectorAll('tr')].find(item => item.querySelector('th')?.textContent === code)
+      row.querySelector('[data-lms-action="assessment-student"]').click()
+    }, code)
     assert.ok(await page(async () => {
       const createObjectURL = URL.createObjectURL
       const linkClick = HTMLAnchorElement.prototype.click
@@ -920,6 +964,13 @@ try {
     await submitForm('student-batch')
     await until(() => findText('이미 발급된 학습자 코드'), '기존 코드 중복 표시')
     assert.equal(await get('[data-lms-form="student-batch"] [name="students"]'), csv)
+    await pane('assessment')
+    await until(rubricReady, '미시작 학급의 루브릭 표시')
+    await selectAssessmentStudent()
+    await until(() => findText('평가할 프로젝트가 없습니다.'), '미시작 학생 평가 안내')
+    assert.equal(await query('[data-lms-form="assessment"]'), false)
+    assert.equal(await rubricTotal(), '17')
+    console.log('통과 · 빈 학급의 루브릭 저장과 실시간 총 배점, 학급 전환·새로고침, 미시작 학생 평가 안내')
     await pane('export')
     for (const [type, prefix] of [
       ['roster', 'fit-students'], ['progress', 'fit-progress'], ['assessment', 'fit-assessment'],
@@ -1071,7 +1122,30 @@ try {
       await click('#student-login-form [type="submit"]')
       await until(() => query('#lms-member:not([hidden])'), '학생 세션')
     }
+    async function openQaAssessment() {
+      if (await get('select[name="classId"]') !== classId) await fill('select[name="classId"]', classId)
+      await until(() => query('[data-lms-action="pane"][data-value="assessment"]:not(:disabled)'), '과정 평가 메뉴 사용 가능')
+      await pane('assessment')
+      await until(rubricReady, '교사 재로그인 후 학급 루브릭')
+      assert.equal(await get(rubricField('label0')), courseCriteria)
+      await selectAssessmentStudent()
+      await until(() => query('[data-lms-form="assessment"] button:not(:disabled)'), '제출 버전의 개별 평가 양식')
+    }
+    async function fillQaAssessment(version) {
+      assert.equal(await get('select[name="assessment-version"]'), String(version))
+      for (let index = 0; index < 4; index++) {
+        await fill(`[data-lms-form="assessment"] [name="score${index}"]`, index === 3 ? '3' : '4')
+        await fill(`[data-lms-form="assessment"] [name="rationale${index}"]`, '보행과 비례를 확인했다.')
+      }
+      await fill('[data-lms-form="assessment"] [name="finalFeedback"]', `Version ${version} 작품 평가 완료`)
+    }
     await becomeQaTeacher()
+    await openQaAssessment()
+    await fillQaAssessment(1)
+    await submitForm('assessment')
+    await until(() => findText('제출 버전 1 · 평가 초안'), '개별 평가 초안 저장')
+    await click('[data-lms-form="assessment"] [name="publish"][value="true"]')
+    await until(() => findText('제출 버전 1 · 평가 공개됨'), '최초 제출 평가 공개')
     const { feedbackId } = await page(projectId => window.qaFeedbackRequest('feedback.write', {
       projectId, stageId: 'studio', feedbackType: '수정 요청', title: '재제출 상태 확인', feedbackText: '상하 비례를 확인하세요.',
       revisionRequested: true, resubmitRequired: true,
@@ -1088,10 +1162,17 @@ try {
       })).submissionVersion
     }, projectId, feedbackId), 2)
     await becomeQaTeacher()
-    await page((projectId) => window.qaFeedbackRequest('assessments.write', {
-      projectId, submissionVersion: 2, publish: true,
-      levels: [4, 4, 4, 3].map(score => ({ score, rationale: '보행과 비례를 확인했다.' })), finalFeedback: '재제출 작품 평가 완료',
-    }), projectId)
+    await openQaAssessment()
+    assert.ok(await query('select[name="assessment-project"]'))
+    await fill('select[name="assessment-version"]', '1')
+    await until(() => findText('Version 1 작품 평가 완료'), '이전 공개 평가 조회')
+    assert.equal(await query('[data-lms-form="assessment"]'), false)
+    await fill('select[name="assessment-version"]', '2')
+    await until(() => query('[data-lms-form="assessment"] button:not(:disabled)'), '재제출 버전의 개별 평가')
+    await fillQaAssessment(2)
+    await click('[data-lms-form="assessment"] [name="publish"][value="true"]')
+    await until(() => findText('제출 버전 2 · 평가 공개됨'), '재제출 버전 평가 공개')
+    console.log('통과 · 최초 제출·재제출 버전 선택, 개별 평가 초안·공개, 이전 평가 읽기 전용 조회')
     await becomeQaStudent()
     await click('#lms-feedback')
     const completedFeedback = () => findText('읽음 · 반영 기록 미작성 · 재제출 완료 (Version 2) · 평가 완료')

@@ -48,7 +48,7 @@ const classSize = 50
 const artifactDir = process.env.FIT_QA_ARTIFACTS
 const requestedStudents = parseStudentCsv(['studentCode,displayName,grade,number', ...Array.from({ length: classSize }, (_, index) => {
   const suffix = index.toString(36).padStart(2, '0').toUpperCase()
-  return `FIT-${runId.slice(0, 2)}${suffix},가상 학생 ${index + 1},2,${String(index + 1).padStart(3, '0')}`
+  return `FIT-${runId}${suffix},가상 학생 ${index + 1},2,${String(index + 1).padStart(3, '0')}`
 })].join('\r\n'))
 
 async function auth(action, data) {
@@ -175,6 +175,33 @@ try {
   const { id: classId } = await call('classes.create', T, { name: '전공심화동아리 · 테스트', prefix: runId })
   assert.equal((await call('classes.list', secondTeacher.idToken)).length, 0)
   await call('classes.records', secondTeacher.idToken, { classId }, 403)
+  const setup = await call('classes.create', T, { name: '루브릭 준비용 학급 · 테스트', prefix: runId + 'R' })
+  const initialRubric = [
+    '의뢰 조건 해석', '데이터 기반 비교 탐구', '전공 표현 및 디자인 재설계', '비판적 활용 및 성찰',
+  ].map(label => ({ label, points: 4 }))
+  const setupScope = { classId: setup.id }
+  assert.deepEqual((await call('classes.records', T, setupScope)).students, [])
+  assert.deepEqual(await call('rubric.get', T, setupScope), initialRubric)
+  const configuredRubric = initialRubric.map((entry, index) => ({ ...entry, points: index + 3 }))
+  assert.deepEqual(await call('rubric.save', T, { ...setupScope, rubric: configuredRubric }), configuredRubric)
+  const setupStudents = Array.from({ length: 40 }, (_, index) => ({
+    code: `FIT-R${runId}${String(index + 1).padStart(2, '0')}`, alias: `루브릭 가상 학생 ${index + 1}`, grade: '2',
+  }))
+  assert.equal((await call('students.register', T, { ...setupScope, students: setupStudents })).results.length, 40)
+  const setupRecords = await call('classes.records', T, setupScope)
+  assert.equal(setupRecords.students.length, 40)
+  assert.deepEqual(setupRecords.projects, [])
+  assert.ok(setupRecords.students.every(student => !student.activeProjectId))
+  const updatedRubric = configuredRubric.map(entry => ({ ...entry, label: entry.label + ' (수업)' }))
+  await call('rubric.save', T, { ...setupScope, rubric: updatedRubric })
+  const reauthenticatedTeacher = await google('teacher')
+  assert.equal(reauthenticatedTeacher.localId, teacher.localId)
+  assert.deepEqual(await call('rubric.get', reauthenticatedTeacher.idToken, setupScope), updatedRubric)
+  assert.deepEqual(await call('rubric.get', reauthenticatedTeacher.idToken, { classId }), initialRubric)
+  await call('rubric.get', secondTeacher.idToken, setupScope, 403)
+  await call('rubric.save', secondTeacher.idToken, { ...setupScope, rubric: initialRubric }, 403)
+  assert.deepEqual(await call('rubric.get', T, setupScope), updatedRubric)
+  console.log('통과 · 학생 0명·미시작 40명 학급의 루브릭 설정, 기본 16점, 학급별 저장·재로그인 및 담당 외 차단')
   const checked = await call('students.check', T, { classId, students: requestedStudents })
   assert.equal(checked.results.length, classSize)
   assert.ok(checked.results.every(record => record.available))
@@ -224,6 +251,9 @@ try {
   const path = 'todaysFitProjects/' + project
   await submitLegacy(A, '-fit', issued[0].uid, issued[0].uid, 403)
   await call('classes.records', A, { classId }, 403)
+  await call('rubric.get', A, { classId }, 403)
+  await call('rubric.save', A, { classId, rubric: initialRubric }, 403)
+  await call('assessments.write', T, { ...scope, submissionVersion: 0, publish: true }, 400)
   await call('projects.detail', B, scope, 403)
   await call('projects.save', B, { ...scope, expectedRevision: 0, draft: {} }, 403)
   await call('projects.detail', secondTeacher.idToken, scope, 403)
@@ -312,6 +342,10 @@ try {
   await rule(path + '/assessments/draft', T, 200)
   await call('assessments.write', T, { ...assessment, submissionVersion: 1, publish: true })
   const firstAssessment = (await call('projects.detail', A, scope)).assessment
+  const firstScope = { ...scope, submissionVersion: 1 }
+  assert.deepEqual((await call('assessments.get', T, firstScope)).assessment, firstAssessment)
+  await call('assessments.get', A, firstScope, 403)
+  await call('assessments.get', secondTeacher.idToken, firstScope, 403)
   assert.deepEqual(assessmentMetrics(firstAssessment), { total: 15, maximum: 16, percentage: 93.75 })
   assert.deepEqual(firstAssessment.entries.map(({ label, points }) => ({ label, points })), rubric)
   const completed = (await call('projects.inbox', A, scope)).project
@@ -370,14 +404,27 @@ try {
   assert.equal((await latest()).assessmentStatus, '최신 제출 미평가')
   const changedRubric = rubric.map(({ label }) => ({ label: label + ' (변경)', points: 5 }))
   await call('rubric.save', T, { classId, rubric: changedRubric })
+  assert.deepEqual((await call('assessments.get', T, firstScope)).assessment, firstAssessment)
   await call('assessments.write', T, { ...assessment, submissionVersion: 1, publish: true }, 409)
-  await call('assessments.write', T, { ...assessment, submissionVersion: 2 })
+  await call('assessments.write', T, { ...assessment, submissionVersion: 2, expectedRubric: rubric }, 409)
+  await call('assessments.write', T, { ...assessment, submissionVersion: 2, expectedRubric: changedRubric })
   assert.equal((await call('projects.inbox', A, scope)).assessment.submissionVersion, 1)
   assert.equal((await latest()).assessmentStatus, '평가 초안')
   await call('assessments.write', T, { ...assessment, submissionVersion: 2, publish: true })
   const finalized = await call('projects.inbox', A, scope)
   assert.equal(finalized.assessment.submissionVersion, 2)
   assert.equal(finalized.project.status, 'completed')
+  assert.deepEqual((await call('assessments.get', T, firstScope)).assessment, firstAssessment)
+  const secondScope = { ...scope, submissionVersion: 2 }
+  assert.deepEqual((await call('assessments.get', T, secondScope)).assessment, finalized.assessment)
+  await call('rubric.save', T, { classId, rubric })
+  await call('assessments.write', T, { ...assessment, ...secondScope, expectedRubric: changedRubric, finalFeedback: '공개 전용 확인 초안' })
+  const savedDraft = (await call('assessments.get', T, secondScope)).assessment
+  assert.equal(savedDraft.published, false)
+  assert.deepEqual(savedDraft.entries.map(({ label, points }) => ({ label, points })), changedRubric)
+  assert.deepEqual((await call('projects.inbox', A, scope)).assessment, finalized.assessment)
+  assert.deepEqual((await call('assessments.get', T, firstScope)).assessment, firstAssessment)
+  await call('rubric.save', T, { classId, rubric: changedRubric })
   assert.deepEqual(feedbackStatus(finalized.feedback.find(item => item.id === noResponseId)), {
     read: '읽음', response: '반영 기록 미작성', resubmission: '재제출 완료', resubmittedVersion: 2, assessment: '평가 완료',
   })
