@@ -2,6 +2,7 @@ import { card, escape, label, list, select, routes, briefFields, studioFields } 
 import { firstFit, historyView, outfitComparison, recommendationBase, styleBoard, teacherEvidence } from '../portfolio.js'
 import { assessmentMetrics, assessmentScore, csvText, downloadExport, fetchClassExport } from './csvExport.js'
 import { printPortfolio } from '../printPortfolio.js'
+import { feedbackForVersions, submissionLabel, versionComparison } from './versionComparison.js'
 
 export { csvText } from './csvExport.js'
 
@@ -85,7 +86,7 @@ function assessmentView(result) {
     <h3>교사 최종 피드백</h3><p class="lms-prose">${escape(result.finalFeedback) || '<span class="muted">미기록</span>'}</p>`
 }
 
-function feedbackCard(item, student = false) {
+function feedbackCard(item, student = false, readOnly = false) {
   return `<article class="card lms-feedback">
     <p class="eyebrow">${stageName(item.stageId)} · ${escape(item.feedbackType)} · ${escape(date(item.updatedAt))}</p>
     <h3>${escape(item.title)}</h3><p class="lms-prose">${escape(item.feedbackText)}</p>
@@ -101,7 +102,7 @@ function feedbackCard(item, student = false) {
       ${area('reason', '수정한 이유 또는 반영하지 않은 이유', item.response?.reason, true)}
       ${label('수정 후 이미지 · 선택', '<input type="file" name="responseImage" accept="image/jpeg,image/png,image/webp">')}
       <button type="submit" class="button primary">응답 저장</button></form></details>` :
-      `${action('수정 이력 보기', 'feedback-history', item.id)} ${action('피드백 수정', 'feedback-edit', item.id)}`}
+      readOnly ? '' : `${action('수정 이력 보기', 'feedback-history', item.id)} ${action('피드백 수정', 'feedback-edit', item.id)}`}
   </article>`
 }
 
@@ -176,8 +177,64 @@ function projectTable(students, projects) {
        <td>${project ? action('학습 과정 열기', 'record', project.id) : '—'}</td></tr>`
   }).join('')}</tbody></table></div>`
 }
+
+function versionHistory(detail, comparison) {
+  const { versions } = detail
+  if (!versions.length) return '<p>제출 기록이 없습니다.</p>'
+  const choices = versions.map(record => [record.id, `${submissionLabel(record)} · ${date(record.submittedAt)}`])
+  if (versions.length === 1) return `<p>${escape(choices[0][1])}</p><p>두 번째 제출부터 버전을 비교할 수 있습니다.</p>`
+  let results = ''
+  if (comparison) {
+    const [before, after] = comparison
+    const feedback = feedbackForVersions(detail.feedback, before, after).map(item => {
+      const version = item.submissionVersion
+      const label = version == null ? '제출 버전 미기록' : Number(version) === 0 ? '제출 전 피드백' : `Version ${version} 당시 작성`
+      return `<div><p class="eyebrow version-feedback-version">${escape(label)}</p>${feedbackCard(item, false, true)}</div>`
+    }).join('')
+    results = `<div data-version-results>${versionComparison(before, after, `<section class="version-feedback"><h4>교사 피드백 및 학생 반영 기록</h4>
+      ${feedback ? '<p class="muted">현재 저장된 피드백과 연결된 학생 응답입니다.</p>' : ''}
+      <div class="lms-stack">${feedback || '<p>선택한 기간에 표시할 피드백이 없습니다.</p>'}</div></section>`)}</div>
+      <dialog class="version-dialog" aria-labelledby="version-comparison-title">
+        <div class="version-dialog-bar"><button type="button" class="button" data-version-close autofocus>전체 화면 닫기</button></div>
+      </dialog>`
+  }
+  return form('version-compare',
+    option('before', '비교 전', choices, comparison?.[0]?.id ?? versions[0].id) +
+    option('after', '비교 후', choices, comparison?.[1]?.id ?? versions.at(-1).id), '버전 비교') + results
+}
+
+function wireVersionComparison(root) {
+  const host = root.querySelector('[data-version-results]')
+  if (!host) return
+  const comparison = host.querySelector('.version-comparison')
+  const dialog = root.querySelector('.version-dialog')
+  const expand = comparison.querySelector('[data-version-expand]')
+  const filters = [...comparison.querySelectorAll('[data-version-filter]')]
+  const groups = [...comparison.querySelectorAll('[data-version-stage]')]
+  const empty = comparison.querySelector('[data-version-empty]')
+  for (const filter of filters) filter.addEventListener('click', () => {
+    const changesOnly = filter.dataset.versionFilter === 'changed'
+    for (const option of filters) option.setAttribute('aria-pressed', String(option === filter))
+    for (const group of groups) {
+      const rows = [...group.querySelectorAll('[data-version-status]')]
+      for (const row of rows) row.hidden = changesOnly && row.dataset.versionStatus === 'unchanged'
+      group.hidden = changesOnly && rows.every(row => row.hidden)
+    }
+    empty.hidden = !changesOnly || groups.some(group => !group.hidden)
+  })
+  expand.addEventListener('click', () => {
+    dialog.append(comparison)
+    dialog.showModal()
+  })
+  dialog.querySelector('[data-version-close]').addEventListener('click', () => dialog.close())
+  dialog.addEventListener('close', () => {
+    host.append(comparison)
+    expand.focus()
+  })
+}
+
 function stageView(detail, stage, comparison) {
-  const { draft, stageData, versions } = detail
+  const { draft, stageData } = detail
   switch (stage) {
     case 'brief': return card('의뢰 조건 분석', list(draft.brief, briefFields))
     case 'first-fit': return card('최초 코디와 사전 예측', firstFit(draft))
@@ -191,10 +248,7 @@ function stageView(detail, stage, comparison) {
     case 'studio': return outfitComparison(draft, recommendationBase(draft)) + card('재설계 근거', list(draft.studio, studioFields))
     case 'review': return teacherEvidence(draft)
     case 'board': return `<div class="lms-board-print">${styleBoard(comparison?.draft ?? draft)}</div>` + action('인쇄 · PDF 저장', 'print')
-    case 'versions': return card('수정·제출 버전', versions.length ?
-      form('version-compare', option('before', '비교 전', versions.map(v => [v.id, `Version ${v.version} · ${date(v.submittedAt)}`]), comparison?.[0]?.version) +
-        option('after', '비교 후', versions.map(v => [v.id, `Version ${v.version} · ${date(v.submittedAt)}`]), comparison?.[1]?.version ?? versions.at(-1).id), '버전 비교') +
-        (comparison ? `<div class="split lms-versions">${comparison.map(v => card(`Version ${escape(v.version)}`, styleBoard(v.draft))).join('')}</div>` : '') : '<p>제출 기록이 없습니다.</p>')
+    case 'versions': return card('수정·제출 버전', versionHistory(detail, comparison))
     default: return ''
   }
 }
@@ -310,6 +364,7 @@ export function mountTeacher(root, { api, image, notice }) {
     root.innerHTML = `<div class="actions lms-tabs" aria-label="교사 관리 메뉴">${panes.map(([key, en, ko]) =>
       `<button type="button" class="button${pane === key ? ' primary' : ''}" data-lms-action="pane" data-value="${key}" aria-pressed="${pane === key}"${loading ? ' disabled' : ''}>${en}<span>${ko}</span></button>`).join('')}</div>
       ${controls()}${errorText ? `<p class="warning" role="alert">${escape(errorText)}</p>` : ''}${credentialsView()}${body}`
+    wireVersionComparison(root)
     image(root, detail?.project.id)
   }
   async function refreshClass() {
@@ -445,7 +500,9 @@ export function mountTeacher(root, { api, image, notice }) {
           await refreshClass(); break
         }
         case 'version-compare':
-          compare = await Promise.all([values.before, values.after].map(version => api('projects.version', { ...byProject(), version })))
+          if (!values.before || !values.after || values.before === values.after) throw new Error('서로 다른 제출 버전을 선택하세요.')
+          compare = await Promise.all([values.before, values.after].map(async version =>
+            ({ ...await api('projects.version', { ...byProject(), version }), id: version })))
           break
         case 'feedback':
           await api('feedback.write', { ...byProject(), ...values, feedbackId: editing?.id,
