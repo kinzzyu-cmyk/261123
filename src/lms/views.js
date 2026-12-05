@@ -1,5 +1,9 @@
 import { card, escape, label, list, select, routes, briefFields, studioFields } from '../fitViews.js'
 import { firstFit, historyView, outfitComparison, recommendationBase, styleBoard, teacherEvidence } from '../portfolio.js'
+import { assessmentMetrics, assessmentScore, csvText, downloadExport, fetchClassExport } from './csvExport.js'
+import { printPortfolio } from '../printPortfolio.js'
+
+export { csvText } from './csvExport.js'
 
 const statuses = {
   not_started: '미시작', in_progress: '진행 중', submitted: '제출', revision_requested: '수정 요청',
@@ -32,15 +36,6 @@ export function loginPanel({ state, teacher = false, retry = false } = {}) {
     <p id="lms-login-error" class="lms-error" role="alert"></p>
     ${retry ? '<button id="lms-session-retry" class="button" type="button">인증 확인 다시 시도</button>' : ''}
     <p><a href="?demo=1#brief">로그인 없이 예시 데모 체험하기</a></p>`, 'lms-login')
-}
-
-export function csvText(headers, rows) {
-  const cell = value => {
-    const raw = String(value ?? '')
-    const escaped = /^[\t\r\n]|^\s*[=+\-@＝＋－＠]/u.test(raw) ? "'" + raw : raw
-    return '"' + escaped.replaceAll('"', '""') + '"'
-  }
-  return '\ufeff' + [headers, ...rows].map(row => row.map(cell).join(',')).join('\r\n')
 }
 
 function csvRow(line) {
@@ -82,8 +77,12 @@ function download(name, columns, rows) {
 
 function assessmentView(result) {
   if (!result) return '<p class="muted">공개된 평가가 없습니다.</p>'
-  return `<p><strong>제출 버전 ${escape(result.submissionVersion)}</strong></p>${result.entries.map(item =>
-    `<article class="card"><h3>${escape(item.label)} · ${escape(item.level)}수준 (${escape(item.points)}점 배점)</h3><p>${escape(item.rationale)}</p></article>`).join('')}<p>${escape(result.finalFeedback)}</p>`
+  const metrics = assessmentMetrics(result)
+  return `<p><strong>평가 대상 제출 버전 ${escape(result.submissionVersion)}</strong> · 공개 ${escape(date(result.publishedAt))}</p>
+    <div class="table-wrap"><table><thead><tr><th>평가 영역</th><th>획득 점수</th><th>만점</th><th>교사 평가 근거</th></tr></thead><tbody>${result.entries.map(item =>
+      `<tr><th>${escape(item.label)}</th><td>${escape(assessmentScore(item))}</td><td>${escape(item.points)}</td><td class="lms-prose">${escape(item.rationale)}</td></tr>`).join('')}</tbody>
+      <tfoot><tr><th>총점</th><td>${escape(metrics.total)}</td><td>${escape(metrics.maximum)}</td><td>${escape(metrics.percentage)}%</td></tr></tfoot></table></div>
+    <h3>교사 최종 피드백</h3><p class="lms-prose">${escape(result.finalFeedback) || '<span class="muted">미기록</span>'}</p>`
 }
 
 function feedbackCard(item, student = false) {
@@ -264,20 +263,29 @@ export function mountTeacher(root, { api, image, notice }) {
   }
   function assessment() {
     if (!rubric) return '<p>루브릭을 불러오는 중입니다.</p>'
+    const saved = detail.assessment?.submissionVersion === detail.project.submissionVersion ? detail.assessment : null
     return `<div class="split">
       ${card('학급 평가 영역과 배점', form('rubric', rubric.map((item, i) => input(`label${i}`, `영역 ${i + 1}`, item.label, true) +
         label('배점', `<input name="points${i}" type="number" min="1" max="100" value="${item.points}" required>`)).join(''), '학급 루브릭 저장'))}
       ${card('학생 평가', `<form data-lms-form="assessment">${rubric.map((item, i) => `<fieldset><legend>${escape(item.label)} · ${item.points}점 배점</legend>
-        ${option(`level${i}`, '수준', [[4, '4점 · 매우 우수'], [3, '3점 · 우수'], [2, '2점 · 보통'], [1, '1점 · 보완 필요']], detail.assessment?.entries[i]?.level)}
-        ${area(`rationale${i}`, '평가 근거', detail.assessment?.entries[i]?.rationale, true)}</fieldset>`).join('')}
-        ${area('finalFeedback', '최종 피드백', detail.assessment?.finalFeedback)}
+        ${label('획득 점수', `<input name="score${i}" type="number" min="0" max="${item.points}" step="1" value="${escape(assessmentScore(saved?.entries?.[i]) ?? item.points)}" required>`)}
+        ${area(`rationale${i}`, '평가 근거', saved?.entries?.[i]?.rationale, true)}</fieldset>`).join('')}
+        ${area('finalFeedback', '최종 피드백', saved?.finalFeedback)}
         <div class="actions"><button class="button" type="submit" name="publish" value="false">평가 초안 저장</button>
         <button class="button primary" type="submit" name="publish" value="true">평가 결과 공개</button></div></form>`)}</div>`
   }
   function exportButtons() {
-    return card('데이터 내보내기', `<div class="actions">${action('전체 학생 목록 CSV', 'export-roster')}
-      ${action('학습 진행 현황 CSV', 'export-progress')}${detail ? action('선택 학생 활동 CSV', 'export-stages') + action('A/B 실험 CSV', 'export-lab') +
-        action('피드백 CSV', 'export-feedback') + action('평가 CSV', 'export-assessment') + action('스타일 보드 열기', 'show-board') : ''}</div>`)
+    const scope = `${data.group?.name ?? '학급 미선택'} · ${visibleStudents().length}명${search ? ` · 검색 “${escape(search)}”` : ''}${filter ? ` · 상태 ${statusName(filter)}` : ' · 전체 상태'}`
+    const items = [
+      ['전체 학생 목록 CSV', 'export-roster', '코드, 표시 이름, 학급, 학년, 번호, 활성 상태와 등록 일시'],
+      ['학습 진행 현황 CSV', 'export-progress', '프로젝트 단계, 진행률, 제출·평가 상태와 주요 저장 일시'],
+      ['과정 평가 결과 CSV', 'export-assessment', '공개 평가의 당시 루브릭, 영역별 점수·근거와 총점'],
+      ['학생별 학습 기록 CSV', 'export-learning', '학생·프로젝트·제출 버전·학습 단계별 실제 저장 기록'],
+      ['피드백 및 반영 기록 CSV', 'export-feedback', '피드백 식별자별 교사 원문과 연결된 학생 응답'],
+      ['학급 통합 결과 CSV', 'export-summary', '최신 프로젝트와 같은 제출 버전의 진행·피드백·평가 요약'],
+    ]
+    return card('데이터 내보내기', `<p class="notice"><strong>다운로드 대상</strong> ${scope}</p>
+      <div class="export-grid">${items.map(([title, command, description]) => `<article class="export-card"><h3>${title}</h3><p>${description}</p>${action('CSV 다운로드', command)}</article>`).join('')}</div>`)
   }
   function display() {
     if (!root.isConnected) return
@@ -330,31 +338,37 @@ export function mountTeacher(root, { api, image, notice }) {
     try { await operation() } catch (error) { errorText = error.message }
     finally { loading = false; display() }
   }
-  function exportData(command) {
+  async function exportData(command) {
     if (command === 'export-credentials') download('fit-initial-credentials', ['학습자 코드', '초기 인증 PIN'], credentials.filter(item => item.pin).map(item => [item.studentCode, item.pin]))
-    if (command === 'export-roster') download('fit-students', ['학습자 코드', '표시 이름', '학급', '학년', '학생 번호', '활성', '등록'], data.students.map(s => [s.studentCode, s.alias, data.group.name, s.grade, s.number, s.active, s.createdAt]))
-    if (command === 'export-progress') download('fit-progress', ['학습자 코드', '진행률', '단계', '상태', '마지막 접속'], data.projects.map(p => [p.studentCode, p.progress, stageName(p.currentStage), statusName(p.status), p.lastAccessAt]))
-    if (!detail) return
-    const code = detail.profile.studentCode
-    if (command === 'export-stages') download('fit-activities', ['학습자 코드', '단계', '학습 내용(JSON)'], Object.entries(detail.stageData).map(([stageId, payload]) => [code, stageName(stageId), JSON.stringify(payload)]))
-    if (command === 'export-lab') download('fit-ab', ['학습자 코드', '실험 시각', '조건 A', '조건 B', '통제 여부', '관찰', '해석'],
-      detail.draft.lab.history.map(v => [code, v.timestamp, JSON.stringify(v.a), JSON.stringify(v.b), v.comparison.controlled, v.observation?.observation, v.interpretation?.interpretation]))
-    if (command === 'export-feedback') download('fit-feedback', ['학습자 코드', '단계', '유형', '제목', '내용', '읽음', '응답'],
-      detail.feedback.map(f => [code, stageName(f.stageId), f.feedbackType, f.title, f.feedbackText, f.readAt, f.response?.reason]))
-    if (command === 'export-assessment') download('fit-assessment', ['학습자 코드', '평가 영역', '배점', '수준', '근거', '공개'],
-      (detail.assessment?.entries ?? []).map(v => [code, v.label, v.points, v.level, v.rationale, detail.assessment.published]))
+    const types = { 'export-roster': 'roster', 'export-progress': 'progress', 'export-assessment': 'assessment', 'export-learning': 'learning', 'export-feedback': 'feedback', 'export-summary': 'summary' }
+    const type = types[command]
+    if (!type) return
+    const payload = await fetchClassExport(api, { classId: group, type, studentUids: visibleStudents().map(student => student.uid) })
+    const count = downloadExport(type, payload)
+    notice(`${payload.className} · ${count}행 CSV를 생성했습니다.`)
   }
   root.addEventListener('click', event => {
     const button = event.target.closest('[data-lms-action]')
     if (!button) return
     const { lmsAction: command, value } = button.dataset
     if (command === 'print') {
-      void Promise.resolve(image(root, detail.project.id))
-        .then(() => Promise.all([...root.querySelectorAll('.lms-board-print img[src]')].map(img => img.decode().catch(() => {}))))
-        .then(() => { if (root.isConnected) window.print() })
+      const project = compare?.draft ?? detail.draft
+      void printPortfolio({
+        project,
+        context: {
+          projectId: detail.project.id, studentCode: detail.profile.studentCode, alias: detail.profile.alias,
+          className: data.group?.name, projectTitle: detail.project.projectTitle,
+          submissionVersion: compare?.version ?? detail.project.submissionVersion,
+          submittedAt: compare?.submittedAt ?? detail.project.submittedAt, status: detail.project.status,
+          assessment: detail.assessment?.published === true ? detail.assessment : null, feedback: detail.feedback,
+          recommendations: detail.stageData?.recommendation?.recommendations,
+        },
+        hydrate: image,
+      })
       return
     }
-    if (command.startsWith('export-')) { exportData(command); return }
+    if (command === 'export-credentials') { void exportData(command); return }
+    if (command.startsWith('export-')) { void run(() => exportData(command)); return }
     void run(async () => {
       if (command === 'pane') {
         pane = value
@@ -441,8 +455,8 @@ export function mountTeacher(root, { api, image, notice }) {
         case 'rubric':
           rubric = await api('rubric.save', { classId: group, rubric: rubric.map((_, i) => ({ label: values[`label${i}`], points: Number(values[`points${i}`]) })) }); break
         case 'assessment':
-          await api('assessments.write', { ...byProject(), levels: rubric.map((_, i) => ({
-            level: Number(values[`level${i}`]), rationale: values[`rationale${i}`],
+          await api('assessments.write', { ...byProject(), submissionVersion: detail.project.submissionVersion, levels: rubric.map((_, i) => ({
+            score: Number(values[`score${i}`]), rationale: values[`rationale${i}`],
           })), finalFeedback: values.finalFeedback, publish: values.publish === 'true' })
           await refreshDetail()
           notice(values.publish === 'true' ? '평가를 공개했습니다.' : '평가 초안을 저장했습니다.')

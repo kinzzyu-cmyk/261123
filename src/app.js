@@ -11,6 +11,7 @@ import { finalBoardGaps, firstDesignFields, historyView, outfitComparison, prese
 import { createDraftSaver } from './lms/draftSaver.js'
 import { isLocalImage } from './lms/imageRefs.js'
 import { loginPanel, mountStudent, mountTeacher, statusName } from './lms/views.js'
+import { printPortfolio } from './printPortfolio.js'
 
 const demoMode = new URLSearchParams(location.search).get('demo') === '1'
 const demoSession = demoMode ? createDemoSession() : null
@@ -50,6 +51,15 @@ const localImageKey = (projectId, id) => `lms:${session.uid}:${projectId}:${id}`
 const localImageNotice = '<p class="notice">이미지 파일은 이 브라우저에 보관됩니다. 학습 기록과 진행률은 서버에 저장됩니다. 교사에게 이미지를 전달하려면 파일 또는 보드 PDF를 내려받아 학교에서 정한 방식으로 제출하세요.</p>'
 const editable = () => !managed || studentActive() && ['not_started', 'in_progress', 'revision_requested'].includes(detail.project.status)
 const encodePath = path => `data-path="${path}"`
+
+const projectStatusGuidance = {
+  not_started: '현재 디자인 프로젝트를 진행하고 있습니다. 작성한 내용을 저장하고 학습을 이어갈 수 있습니다.',
+  in_progress: '현재 디자인 프로젝트를 진행하고 있습니다. 작성한 내용을 저장하고 학습을 이어갈 수 있습니다.',
+  submitted: '최종 디자인 제안서가 제출되었습니다. 담당 교사의 피드백 및 평가를 기다려 주세요.',
+  revision_requested: '담당 교사가 디자인 수정 및 보완을 요청하였습니다. 피드백을 확인한 후 수정하여 다시 제출해 주세요.',
+  resubmitted: '수정한 디자인 제안서가 다시 제출되었습니다. 담당 교사의 확인을 기다려 주세요.',
+  completed: '디자인 프로젝트의 평가가 완료되었습니다. 선생님의 피드백과 공개된 평가 결과를 확인해 주세요.',
+}
 
 function field(path, title, type = 'text', placeholder = '') {
   const value = escape(pick(current(), path))
@@ -331,6 +341,7 @@ function updateProgress() {
 }
 
 async function hydrateImages(root = content, projectId = detail?.project.id) {
+  const forPrint = root.classList.contains('fit-print-root')
   await Promise.all([...root.querySelectorAll('img[data-image]')].map(async img => {
     if (img.src) return
     const { image: id } = img.dataset
@@ -349,16 +360,20 @@ async function hydrateImages(root = content, projectId = detail?.project.id) {
         const result = local ? getImage(localImageKey(ownerProject, id))
           : managed ? lms.request('asset.get', { projectId: ownerProject, fileId: id }) : fetchImage(id)
         const promise = result.then(blob => blob ? {
-          url: URL.createObjectURL(blob), extension: { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' }[blob.type] ?? 'img',
+          blob, url: URL.createObjectURL(blob),
+          extension: { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' }[blob.type] ?? 'img',
         } : null)
         assetUrls.set(key, promise)
       }
-      const image = await assetUrls.get(key)
+      const pending = assetUrls.get(key)
+      const image = await pending
       if (img.src) return
+      if (assetUrls.get(key) !== pending) return
       if (image && img.isConnected) {
-        img.src = image.url
+        img.src = forPrint ? URL.createObjectURL(image.blob) : image.url
+        if (forPrint) img.dataset.printUrl = img.src
         img.hidden = false
-        if (managed) {
+        if (managed && !forPrint) {
           const link = Object.assign(document.createElement('a'), {
             className: 'asset-download', href: image.url, download: `오늘의핏-${id.slice(-8)}.${image.extension}`,
             textContent: '이미지 다운로드',
@@ -390,6 +405,7 @@ function renderAccount() {
   feedback.hidden = !isStudent
   const unread = detail?.feedback.filter(item => !item.readAt).length ?? 0
   feedback.textContent = `선생님의 피드백${unread ? ` (${unread})` : ''}`
+  document.querySelector('.rail .progress').hidden = session?.role === 'teacher'
   updateCloudStatus()
 }
 
@@ -452,11 +468,10 @@ function render() {
     if (session.cloudImages === false && ['first-fit', 'studio', 'board'].includes(route)) {
       content.querySelector('.page-head')?.insertAdjacentHTML('afterend', localImageNotice)
     }
-    if (detail.project.status === 'revision_requested') content.querySelector('.page-head')?.insertAdjacentHTML('afterend',
-      '<p class="notice">선생님의 피드백을 확인하고 디자인을 수정해 보세요. <a href="#feedback">선생님의 피드백</a></p>')
+    const guidance = projectStatusGuidance[detail.project.status]
+    if (guidance) content.querySelector('.page-head')?.insertAdjacentHTML('afterend',
+      `<p class="notice project-status-notice"><strong>${statusName(detail.project.status)}</strong> · ${guidance}${['revision_requested', 'completed'].includes(detail.project.status) ? ' <a href="#feedback">피드백과 평가 확인</a>' : ''}</p>`)
     if (!editable()) {
-      content.querySelector('.page-head')?.insertAdjacentHTML('afterend',
-        '<p class="notice">제출된 기록입니다. 담당 교사가 수정 권한을 열면 수정할 수 있습니다. <a href="#feedback">피드백과 평가</a></p>')
       content.querySelectorAll('input, textarea, select, form button, [data-action]').forEach(element => {
         if (!['print', 'new-project'].includes(element.dataset.action)) element.disabled = true
       })
@@ -561,7 +576,9 @@ function updateOutfits() {
 
 function clearImageCache() {
   for (const result of assetUrls.values()) {
-    void result.then(image => { if (image) URL.revokeObjectURL(image.url) }).catch(() => {})
+    void result.then(image => {
+      if (image) setTimeout(() => URL.revokeObjectURL(image.url), 1000)
+    }).catch(() => {})
   }
   assetUrls.clear()
 }
@@ -818,9 +835,18 @@ const actions = {
     } finally { submitting = false; if (btn?.isConnected) btn.disabled = false }
   },
   print: async () => {
-    await hydrateImages()
-    await Promise.all([...content.querySelectorAll('img[src]')].map(img => img.decode().catch(() => {})))
-    window.print()
+    const context = managed && detail ? {
+      projectId: detail.project.id, studentCode: detail.profile.studentCode, alias: detail.profile.alias,
+      className: detail.profile.className || detail.profile.classId, projectTitle: detail.project.projectTitle,
+      submissionVersion: detail.project.submissionVersion, submittedAt: detail.project.submittedAt,
+      status: detail.project.status, assessment: detail.assessment?.published === true ? detail.assessment : null,
+      feedback: detail.feedback, recommendations: detail.stageData?.recommendation?.recommendations,
+    } : {
+      projectId: current().id, studentCode: current().learner.code, alias: current().learner.alias,
+      projectTitle: '오늘의 핏, 내가 고쳐 입는 의복', status: current().completedSteps.includes('board') ? 'in_progress' : 'not_started',
+      feedback: [],
+    }
+    await printPortfolio({ project: current(), context, hydrate: hydrateImages })
   },
   'new-project': async () => {
     if (demoMode) {

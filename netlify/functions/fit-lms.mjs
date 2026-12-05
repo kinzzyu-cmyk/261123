@@ -3,6 +3,7 @@ import { getAuth } from 'firebase-admin/auth'
 import { getFirestore } from 'firebase-admin/firestore'
 import { assignedClass, checkStudentCodes, classesFor, createClass, identify, loginStudent, manageStudent, registerStudents } from '../lms/accounts.mjs'
 import { defaultRubric, feedbackHistory, respondFeedback, saveRubric, writeAssessment, writeFeedback } from '../lms/feedback.mjs'
+import { classExport } from '../lms/exports.mjs'
 import { classGallery, classRecords, listProjects, openProject, projectDetail, projectInbox, projectVersion, saveProject } from '../lms/projects.mjs'
 import { downloadAsset, removeAsset, uploadAsset, optionalBucket } from '../lms/assets.mjs'
 import { HttpError, denied } from '../lms/model.mjs'
@@ -28,9 +29,15 @@ function services() {
 }
 
 const timestampJson = (_key, value) => value?.constructor?.name === 'Timestamp' && typeof value.toDate === 'function' ? value.toDate().toISOString() : value
-const json = (body, status = 200) => new Response(JSON.stringify(body, timestampJson), {
-  status, headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff' },
-})
+const json = (body, status = 200, maxBytes = Infinity) => {
+  const encoded = JSON.stringify(body, timestampJson)
+  if (maxBytes !== Infinity && Buffer.byteLength(encoded) > maxBytes) {
+    throw new HttpError(413, '내보낼 기록이 많습니다. 대상 학생을 줄여 다시 시도해 주세요.')
+  }
+  return new Response(encoded, {
+    status, headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff' },
+  })
+}
 const limit = 900_000
 async function readData(request) {
   if (Number(request.headers.get('content-length')) > limit) throw new HttpError(413, '요청이 너무 큽니다.')
@@ -65,6 +72,7 @@ export function createHandler(getServices = services) {
         case 'classes.create': return json(await createClass(db, actor, data))
         case 'classes.records': return json(await classRecords(db, actor, data.classId))
         case 'classes.gallery': return json(await classGallery(db, actor, data.classId))
+        case 'classes.export': return json(await classExport(db, actor, data), 200, 4_500_000)
         case 'students.check': return json(await checkStudentCodes(deps, actor, data))
         case 'students.register': return json(await registerStudents(deps, actor, data))
         case 'students.manage': return json(await manageStudent(deps, actor, data))

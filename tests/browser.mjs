@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -20,6 +20,7 @@ const root = resolve(tmpdir())
 const profile = await mkdtemp(join(root, 'todays-fit-test-'))
 const browser = spawn(chrome, [
   '--headless=new', '--disable-background-networking', '--disable-sync', '--disable-component-update', '--disable-extensions',
+  '--disable-gpu', '--disable-gpu-sandbox', '--disable-gpu-compositing', '--use-angle=swiftshader', '--no-sandbox',
   '--no-first-run', '--no-default-browser-check', '--remote-debugging-port=0', `--user-data-dir=${profile}`, 'about:blank',
 ], { windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] })
 browser.stderr.on('data', chunk => { if (process.env.QA_DEBUG) process.stderr.write(chunk) })
@@ -370,26 +371,132 @@ try {
   assert.equal(await page(() => document.querySelector('#percent').textContent), '100%')
   await page(() => { window.print = () => { window.qaPrinted = true } })
   await action('print')
+  await until(() => query('.print-options-dialog[open]'), '인쇄 옵션')
+  await click('.print-options-dialog button[value="print"]')
   await until(() => page(() => window.qaPrinted), '인쇄 버튼')
+  if (process.env.QA_DEBUG) {
+    await call('Emulation.setEmulatedMedia', { media: 'print' })
+    await call('Emulation.setDeviceMetricsOverride', { width: 1062, height: 733, deviceScaleFactor: 1, mobile: false })
+    console.log(await page(() => [...document.querySelectorAll('.print-page, .print-page--portfolio > *, .print-design-card, .print-redesign-section, .print-process-grid > .print-section, .print-experiment')].map(el => [el.className, el.offsetHeight, el.scrollHeight, el.offsetWidth])))
+  }
   const pdf = await call('Page.printToPDF', { preferCSSPageSize: true, printBackground: false })
+  if (process.env.QA_PDF) await writeFile(process.env.QA_PDF, Buffer.from(pdf.data, 'base64'))
   const pdfText = Buffer.from(pdf.data, 'base64').toString('latin1')
   assert.match(pdfText, /^%PDF-/)
   assert.match(pdfText, /\/MediaBox\s*\[0 0 84[0-9](?:\.\d+)? 59[0-9](?:\.\d+)?\]/)
   const pageCount = (pdfText.match(/\/Type\s*\/Page\b/g) ?? []).length
-  if (pageCount > 1 && process.env.QA_DEBUG) {
-    await call('Emulation.setEmulatedMedia', { media: 'print' })
-    await call('Emulation.setDeviceMetricsOverride', { width: 1062, height: 733, deviceScaleFactor: 1, mobile: false })
-    console.log(await page(() => [...document.querySelectorAll('.style-board, .board-grid > div, .board-grid .card')].map(el => [el.className, el.offsetHeight, el.offsetWidth])))
+  assert.ok(pageCount >= 2, '전체 출력은 디자인 포트폴리오와 학습 과정을 분리해야 합니다.')
+  console.log(`통과 · 작품 등록, 선택 품목 교체, 수정 도식, 판단 및 피드백, A4 가로 PDF ${pageCount}장`)
+  await page(() => window.dispatchEvent(new Event('afterprint')))
+
+  if (process.env.FIT_QA_ARTIFACTS) {
+    const directory = resolve(process.env.FIT_QA_ARTIFACTS)
+    await mkdir(directory, { recursive: true })
+    const assessment = JSON.parse(await readFile(join(directory, 'assessment-fixture.json'), 'utf8'))
+    let fullPageCount
+    for (const [name, option, long] of [
+      ['01-portfolio', 'portfolio', false], ['02-full', 'full', false],
+      ['03-full-assessment', 'full-assessment', false], ['04-long-record', 'full', true],
+    ]) {
+      await page(async (assessment, long) => {
+        const { createDemoSession } = await import('/src/demo.js')
+        const { printPortfolio } = await import('/src/printPortfolio.js')
+        const { saveLabSnapshot } = await import('/src/fitLab.js')
+        const demo = createDemoSession()
+        const project = demo.workspace.active
+        project.learner = { code: 'FIT-QA-001', alias: '가상 학생' }
+        project.savedPrediction = { prediction: project.firstFit.prediction, predictionReason: project.firstFit.predictionReason }
+        project.recommendationGenerated = true
+        project.recommendedConditions = { ...project.conditions }
+        project.studio.replacements = { outer: project.studio.works[0].id }
+        project.studio.replaceReason = '발표용 어깨선을 살리고 재킷 기장을 줄였다.'
+        if (!long) {
+          Object.assign(project.brief, { impression: '단정한 발표복', problem: '작품을 들고 이동', presentation: '어깨선 정리', movement: '밑단 간섭 방지', designProblem: '발표와 이동의 균형' })
+          Object.assign(project.firstFit, { reason: '낮은 굽과 정돈된 어깨선', prediction: '밑단을 줄인다.', predictionReason: '보폭을 확보한다.' })
+          project.savedPrediction = { prediction: project.firstFit.prediction, predictionReason: project.firstFit.predictionReason }
+          Object.assign(project.lab, { observation: '하의 기장이 달라졌다.', interpretation: '걷는 시간을 고려했다.', needsTest: '계단에서 확인한다.' })
+          Object.assign(project.studio.works[0], { title: 'CLO 쇼트 재킷', silhouette: '허리 길이', feature: '짧은 밑단' })
+          Object.assign(project.studio, { maintainedReason: '셔츠와 로퍼 유지', silhouetteChange: '어깨선을 유지', proportionChange: '재킷 기장을 단축', clientConnection: '발표 시 격식을 유지' })
+          Object.assign(project.review, {
+            decisionReason: '상체 비례를 조정했다.', consideredCondition: '작품 운반', modifiedDetail: '쇼트 재킷으로 교체',
+            expectedEffect: '밑단 간섭 감소', needsTest: '팔을 드는 자세', peerGood: '상하 비례가 좋다.',
+            peerConsider: '소매 여유 확인', peerQuestion: '계단에서도 편한가?', feedbackReason: '운반 자세도 확인한다.',
+            finalReflection: '추천안을 동작으로 검증하겠다.',
+          })
+        }
+        project.lab.history = Array.from({ length: long ? 4 : 1 }, (_, index) =>
+          saveLabSnapshot(project, new Date(Date.UTC(2026, 11, 4, index)).toISOString()))
+        if (long) project.review.finalReflection = ('작품을 운반할 때 팔을 올려 소매와 밑단의 여유를 확인한다.\n').repeat(24) + '장문 기록 끝'
+        window.qaPrinted = false
+        const badge = Object.assign(document.createElement('div'), { id: 'qa-netlify-badge', textContent: 'Powered by Netlify' })
+        document.body.append(badge)
+        void printPortfolio({
+          project, context: { ...project.learner, studentCode: project.learner.code, className: '가상 학급', projectTitle: '작품전 발표 의복',
+            submissionVersion: 1, submittedAt: '2026-12-04T15:01:02Z', status: 'completed', assessment },
+          async hydrate(root) {
+            await Promise.all(Array.from(root.querySelectorAll('img[data-image]'), async img => {
+              img.src = URL.createObjectURL(await demo.getImage(img.dataset.image))
+              img.hidden = false
+            }))
+          },
+        })
+      }, assessment, long)
+      await click(`.print-options-dialog input[value="${option}"]`)
+      await click('.print-options-dialog button[value="print"]')
+      await until(() => page(() => window.qaPrinted), name)
+      await call('Emulation.setEmulatedMedia', { media: 'print' })
+      const evidence = await page(() => {
+        const root = document.querySelector('.fit-print-root')
+        const designs = [...root.querySelectorAll('.print-design-visual .print-image')].map(box => {
+          const image = box.firstElementChild
+          return { width: box.offsetWidth, height: box.offsetHeight, fit: getComputedStyle(image).objectFit }
+        })
+        return {
+          badge: getComputedStyle(document.querySelector('#qa-netlify-badge')).display,
+          app: getComputedStyle(document.querySelector('.shell')).display,
+          designs, images: [...root.querySelectorAll('img')].map(img => img.naturalWidth),
+          process: root.querySelectorAll('.print-process-grid > .print-section').length,
+          experiments: root.querySelectorAll('.print-experiment').length,
+          assessment: [...root.querySelectorAll('.print-assessment-table tfoot :is(th, td)')].map(cell => cell.textContent),
+          score: [...root.querySelectorAll('.print-assessment-table tbody tr')].map(row => row.cells[1].textContent),
+          longText: root.textContent.includes('장문 기록 끝'),
+        }
+      })
+      assert.equal(evidence.badge, 'none')
+      assert.equal(evidence.app, 'none')
+      assert.ok(evidence.images.every(width => width > 0))
+      assert.deepEqual(evidence.designs[0], evidence.designs[1])
+      assert.equal(evidence.designs[1].fit, 'contain')
+      assert.equal(evidence.process, option === 'portfolio' ? 0 : 6)
+      assert.equal(evidence.experiments, option === 'portfolio' ? 0 : long ? 4 : 1)
+      assert.deepEqual(evidence.assessment, option === 'full-assessment' ? ['총점', '15', '16', '93.75%'] : [])
+      if (option === 'full-assessment') assert.deepEqual(evidence.score, ['4', '4', '4', '3'])
+      assert.equal(evidence.longText, long)
+      const sample = await call('Page.printToPDF', { preferCSSPageSize: true, printBackground: true })
+      const bytes = Buffer.from(sample.data, 'base64')
+      const sampleText = bytes.toString('latin1')
+      assert.match(sampleText, /\/MediaBox\s*\[0 0 84[0-9](?:\.\d+)? 59[0-9](?:\.\d+)?\]/)
+      const pages = (sampleText.match(/\/Type\s*\/Page\b/g) ?? []).length
+      if (option === 'portfolio') assert.equal(pages, 1)
+      if (option === 'full' && !long) {
+        assert.ok(pages >= 2)
+        fullPageCount = pages
+      }
+      if (option === 'full-assessment') assert.equal(pages, fullPageCount + 1)
+      if (long) assert.ok(pages > fullPageCount)
+      await writeFile(join(directory, name + '.pdf'), bytes)
+      console.log('PDF', name, pages, JSON.stringify(evidence))
+      await call('Emulation.setEmulatedMedia', { media: '' })
+      await page(() => { window.dispatchEvent(new Event('afterprint')); document.querySelector('#qa-netlify-badge').remove() })
+    }
   }
-  assert.equal(pageCount, 1, '수업 예시 분량은 A4 가로 한 장에 들어가야 합니다.')
-  console.log('통과 · 작품 등록, 선택 품목 교체, 수정 도식, 판단 및 피드백, A4 가로 PDF 1장')
 
   await page(() => { window.beforeBoardReload = true })
   await call('Page.reload')
   await until(() => page(() => !window.beforeBoardReload && !!document.querySelector('main[data-route="board"] .style-board img[src^="blob:"]')), '새로고침 후 보드 복원')
   assert.ok(await findText('색의 연결이 좋다.'))
   await visit('teacher')
-  assert.ok(await findText('FD2-QA'))
+  assert.ok(await findText('FD2-QA'), await page(() => document.querySelector('main')?.innerText))
   await fill('[name="inquiry.level"]', '목표 충족')
   await fill('[name="inquiry.feedback"]', '조건을 통제한 근거가 분명합니다.')
   await click('#teacher-form button')
@@ -474,14 +581,14 @@ try {
   assert.equal(await page(() => document.querySelector('#percent').textContent), '100%')
   await page(() => { window.print = () => { window.qaPrinted = true } })
   await action('print')
+  await until(() => query('.print-options-dialog[open]'), '데모 인쇄 옵션')
+  await click('.print-options-dialog button[value="print"]')
   await until(() => page(() => window.qaPrinted), '데모 인쇄 버튼')
-  await call('Emulation.setEmulatedMedia', { media: 'print' })
-  assert.ok(await page(() => getComputedStyle(document.querySelector('.board-demo-label')).display !== 'none'))
   const demoPdf = await call('Page.printToPDF', { preferCSSPageSize: true })
   const demoPdfText = Buffer.from(demoPdf.data, 'base64').toString('latin1')
   assert.match(demoPdfText, /\/MediaBox\s*\[0 0 84[0-9](?:\.\d+)? 59[0-9](?:\.\d+)?\]/)
-  assert.equal((demoPdfText.match(/\/Type\s*\/Page\b/g) ?? []).length, 1)
-  await call('Emulation.setEmulatedMedia', { media: '' })
+  assert.ok((demoPdfText.match(/\/Type\s*\/Page\b/g) ?? []).length >= 2)
+  await page(() => window.dispatchEvent(new Event('afterprint')))
   await page(() => { setTimeout(() => document.querySelector('[data-action="new-project"]').click(), 0) })
   await until(() => query('main[data-route="brief"]'), '데모 다시 시작')
   assert.equal(await page(() => document.querySelector('#percent').textContent), '0%')
@@ -525,12 +632,22 @@ try {
     await call('Emulation.clearDeviceMetricsOverride')
     await call('Page.navigate', { url: new URL('#teacher', lmsSite).href })
     await until(() => query('#teacher-login-panel:not(:disabled)'), 'LMS 교사 로그인 화면')
+    const credentialFixture = process.env.FIT_QA_EMULATOR_CREDENTIAL_ONLY === '1'
+    if (credentialFixture) {
+      await page(async () => {
+        const { signInEmulatedTeacher } = await import('/tests/lms-teacher-auth.js')
+        await signInEmulatedTeacher()
+      })
+    } else {
     const { googleToken } = await (await fetch(new URL('/__test-teacher', lmsSite))).json()
     await call('Runtime.evaluate', { expression: "document.querySelector('#teacher-login-panel').click()", userGesture: true })
     const popup = await until(async () => {
       const list = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()
-      return list.find(target => target.url.startsWith('http://127.0.0.1:9099/emulator/auth/handler?'))
-    }, 'Firebase Google 로그인 팝업')
+      return list.find(target => /^http:\/\/(?:127\.0\.0\.1|localhost):9099\/emulator\/auth\/handler\?/.test(target.url))
+    }, 'Firebase Google 로그인 팝업').catch(async error => {
+      const loginError = await page(() => document.querySelector('#lms-login-error').textContent)
+      throw new Error(`${error.message} · ${loginError || '로그인 화면에 오류 없음'}`)
+    })
     const picker = new WebSocket(popup.webSocketDebuggerUrl)
     try {
       await new Promise((resolve, reject) => {
@@ -552,6 +669,7 @@ try {
       } }))
       assert.equal((await selection).result?.result?.value, true, '팝업에서 승인된 테스트 교사 선택')
     } finally { picker.close() }
+    }
     const press = name => click(`[data-lms-action="${name}"]`)
     const pane = name => click(`[data-lms-action="pane"][data-value="${name}"]`)
     const submitForm = name => click(`[data-lms-form="${name}"] [type="submit"]`)
@@ -592,6 +710,38 @@ try {
     await submitForm('student-batch')
     await until(() => findText('이미 발급된 학습자 코드'), '기존 코드 중복 표시')
     assert.equal(await get('[data-lms-form="student-batch"] [name="students"]'), csv)
+    await pane('export')
+    for (const [type, prefix] of [
+      ['roster', 'fit-students'], ['progress', 'fit-progress'], ['assessment', 'fit-assessment'],
+      ['learning', 'fit-learning-records'], ['feedback', 'fit-feedback'], ['summary', 'fit-class-summary'],
+    ]) {
+      await page(() => {
+        window.qaDownload = null
+        const createObjectURL = URL.createObjectURL
+        const linkClick = HTMLAnchorElement.prototype.click
+        let file
+        URL.createObjectURL = blob => {
+          if (blob.type.startsWith('text/csv')) file = blob
+          return createObjectURL(blob)
+        }
+        HTMLAnchorElement.prototype.click = function () {
+          if (!file || !this.download.endsWith('.csv')) return linkClick.call(this)
+          window.qaDownload = file.arrayBuffer().then(buffer => ({
+            filename: this.download, bom: Array.from(new Uint8Array(buffer).slice(0, 3)),
+            csv: new TextDecoder().decode(buffer),
+          }))
+          URL.createObjectURL = createObjectURL
+          HTMLAnchorElement.prototype.click = linkClick
+        }
+      })
+      await press('export-' + type)
+      const emitted = await until(() => page(() => window.qaDownload), type + ' CSV 다운로드')
+      assert.ok(emitted.filename.startsWith(prefix + '_'))
+      assert.deepEqual(emitted.bom, [239, 187, 191])
+      assert.ok(!emitted.csv.includes(pin))
+      if (['roster', 'progress', 'summary'].includes(type)) assert.ok(emitted.csv.includes(code))
+      await until(() => query(`[data-lms-action="export-${type}"]:not(:disabled)`), type + ' CSV 버튼 복원')
+    }
     await click('#lms-logout')
     await until(() => query('#lms-guest:not([hidden])'), '교사 로그아웃')
     await click('#lms-guest a[href="#student-login"]')
@@ -668,7 +818,7 @@ try {
     await call('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true })
     assert.ok(await page(() => document.documentElement.scrollWidth <= window.innerWidth))
     assert.deepEqual(errors, [], 'LMS 브라우저 콘솔 오류')
-    console.log('통과 · LMS 교사 Google 팝업, 계정 발급, 학생 PIN, 인증 재확인, 자동 저장, 피드백·읽음')
+    console.log(`통과 · LMS 교사 ${credentialFixture ? '에뮬레이터 자격 증명 (팝업 제외)' : 'Google 팝업'}, 계정 발급, 학생 PIN, 인증 재확인, 자동 저장, 피드백·읽음, CSV 6종`)
   }
 } finally {
   if (socket?.readyState === WebSocket.OPEN) {

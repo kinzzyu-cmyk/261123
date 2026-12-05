@@ -1,14 +1,17 @@
 import assert from 'node:assert/strict'
 import { generateKeyPairSync, randomBytes } from 'node:crypto'
+import { mkdir, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
 import { cert, deleteApp, getApps, initializeApp } from 'firebase-admin/app'
 import { getAuth } from 'firebase-admin/auth'
-import { getFirestore } from 'firebase-admin/firestore'
+import { FieldValue, getFirestore } from 'firebase-admin/firestore'
 import { deleteApp as deleteClientApp, initializeApp as initializeClientApp } from 'firebase/app'
 import { connectFirestoreEmulator, doc, getDoc, getFirestore as getClientFirestore } from 'firebase/firestore'
 import localHandler, { createHandler } from '../netlify/functions/fit-lms.mjs'
 import { createDemoSession } from '../src/demo.js'
 import { saveLabSnapshot } from '../src/fitLab.js'
 import { parseStudentCsv } from '../src/lms/views.js'
+import { assessmentMetrics, csvText, exportDefinition, exportTypes, fetchClassExport, rowsForExport } from '../src/lms/csvExport.js'
 import { startPackagedFunction } from './netlify-package-runner.mjs'
 
 const projectId = 'demo-todays-fit'
@@ -40,9 +43,11 @@ const ruleURL = `http://${process.env.FIRESTORE_EMULATOR_HOST}/v1/projects/${pro
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLttAAAAABJRU5ErkJggg==', 'base64')
 const fileId = randomBytes(16).toString('hex')
 const imageRef = withStorage ? fileId : 'local-' + fileId
-const requestedStudents = parseStudentCsv(['studentCode,displayName', ...Array.from({ length: 40 }, (_, index) => {
+const classSize = 50
+const artifactDir = process.env.FIT_QA_ARTIFACTS
+const requestedStudents = parseStudentCsv(['studentCode,displayName,grade,number', ...Array.from({ length: classSize }, (_, index) => {
   const suffix = index.toString(36).padStart(2, '0').toUpperCase()
-  return `FIT-${runId.slice(0, 2)}${suffix},테스트 학생 ${index + 1}`
+  return `FIT-${runId.slice(0, 2)}${suffix},가상 학생 ${index + 1},2,${String(index + 1).padStart(3, '0')}`
 })].join('\r\n'))
 
 async function auth(action, data) {
@@ -75,7 +80,7 @@ async function call(action, token, data = {}, status = 200, bytes, mime, invoke 
     assert.ok([status].flat().includes(res.status), `${action}: HTTP ${res.status}, expected ${status}`)
     return body
   }
-  assert.equal(res.status, status, action)
+  assert.ok([status].flat().includes(res.status), `${action}: HTTP ${res.status}, expected ${status}`)
   return action === 'asset.get' ? Buffer.from(await res.arrayBuffer()) : res.json()
 }
 const rule = (path, token, status, method = 'GET') => fetch(ruleURL + path, {
@@ -170,11 +175,11 @@ try {
   assert.equal((await call('classes.list', secondTeacher.idToken)).length, 0)
   await call('classes.records', secondTeacher.idToken, { classId }, 403)
   const checked = await call('students.check', T, { classId, students: requestedStudents })
-  assert.equal(checked.results.length, 40)
+  assert.equal(checked.results.length, classSize)
   assert.ok(checked.results.every(record => record.available))
   const { results } = await call('students.register', T, { classId, students: requestedStudents })
-  assert.equal(results.length, 40)
-  assert.equal(new Set(results.map(record => record.pin)).size, 40)
+  assert.equal(results.length, classSize)
+  assert.equal(new Set(results.map(record => record.pin)).size, classSize)
   assert.deepEqual(results.map(record => record.studentCode), requestedStudents.map(student => student.code))
   const [recordA, recordB] = results
   const issued = await Promise.all(results.map(async record => {
@@ -235,7 +240,7 @@ try {
   await rule(path, A, 403, 'PATCH')
   await rule(path, T, 403, 'PATCH')
   await rule('todaysFitTeacherRoles/' + teacher.localId, T, 403, 'PATCH')
-  console.log('통과 · Google 에뮬레이터 교사 승인·학급 범위, 학생 40명 PIN/Custom Token, Firebase Rules 및 서버 교차 접근 차단')
+  console.log('통과 · Google 에뮬레이터 교사 승인·학급 범위, 학생 50명 PIN/Custom Token, Firebase Rules 및 서버 교차 접근 차단')
 
   if (withStorage) {
     await call('asset.upload', A, { ...scope, fileId }, 400, Buffer.from('bad image'), 'image/png')
@@ -288,11 +293,29 @@ try {
   assert.equal(resumed.stageData.recommendation.recommendations.length, 3)
   assert.equal((await call('projects.detail', B, { projectId: b.project.id })).draft.brief.impression, '')
   const roster = await call('classes.records', T, { classId })
-  assert.equal(roster.students.length, 40)
-  assert.equal(roster.projects.length, 40)
+  assert.equal(roster.students.length, classSize)
+  assert.equal(roster.projects.length, classSize)
   assert.ok(roster.projects.some(p => p.ownerUid === a.project.ownerUid && p.progress === 100))
   const v1 = await call('projects.submit', A2, { ...scope, expectedRevision: firstWrite.revision, draft })
   assert.equal(v1.submissionVersion, 1)
+  await call('projects.save', A2, { ...scope, expectedRevision: v1.revision, draft }, 409)
+  await rule(path + '/submissions/1', B, 403)
+  const rubric = await call('rubric.get', T, { classId })
+  const assessment = {
+    ...scope, levels: [4, 4, 4, 3].map(level => ({ level, rationale: '관찰과 해석이 근거에 연결된다.' })),
+    finalFeedback: '작품 운반 동작을 시험하세요.',
+  }
+  await call('assessments.write', T, assessment)
+  assert.equal((await call('projects.inbox', A, scope)).assessment, null)
+  await rule(path + '/assessments/draft', A, 403)
+  await rule(path + '/assessments/draft', T, 200)
+  await call('assessments.write', T, { ...assessment, submissionVersion: 1, publish: true })
+  const firstAssessment = (await call('projects.detail', A, scope)).assessment
+  assert.deepEqual(assessmentMetrics(firstAssessment), { total: 15, maximum: 16, percentage: 93.75 })
+  assert.deepEqual(firstAssessment.entries.map(({ label, points }) => ({ label, points })), rubric)
+  const completed = (await call('projects.inbox', A, scope)).project
+  await call('projects.save', A, { ...scope, expectedRevision: completed.revision, draft }, 409)
+  await rule(path, A, 403, 'PATCH')
   assert.equal((await call('classes.gallery', T, { classId }))[0].imageId, imageRef)
   if (!withStorage) assert.equal((await db.doc(path).collection('assets').get()).size, 0)
   console.log('통과 · 서버 타임스탬프, 단계별 저장, 저장 충돌, 재로그인, 교사 현황, 보드 첫 제출')
@@ -322,20 +345,204 @@ try {
   assert.equal(afterFeedback.feedback[0].feedbackText, feedback.feedbackText)
   assert.deepEqual((await call('projects.inbox', B, { projectId: b.project.id })).feedback, [])
   draft.studio.replaceReason = '수정 · 발표에서 단정한 어깨선을 강조하고 이동 시 재킷 밑단을 확인한다.'
-  const v2 = await call('projects.submit', A2, { ...scope, expectedRevision: afterFeedback.project.revision, draft })
+  const revised = await call('projects.save', A2, { ...scope, expectedRevision: afterFeedback.project.revision, draft })
+  const v2 = await call('projects.submit', A2, { ...scope, expectedRevision: revised.revision, draft })
   assert.equal(v2.status, 'resubmitted')
   assert.equal(v2.submissionVersion, 2)
   const versions = await Promise.all(['1', '2'].map(version => call('projects.version', T, { ...scope, version })))
   assert.notEqual(versions[0].draft.studio.replaceReason, versions[1].draft.studio.replaceReason)
-  const assessment = { ...scope, levels: Array.from({ length: 4 }, () => ({ level: 4, rationale: '관찰과 해석이 근거에 연결된다.' })), finalFeedback: '작품 운반 동작을 시험하세요.' }
-  await call('assessments.write', T, assessment)
-  assert.equal((await call('projects.inbox', A, scope)).assessment, null)
-  await rule(path + '/assessments/draft', A, 403)
-  await call('assessments.write', T, { ...assessment, publish: true })
+  const latest = async () => (await call('classes.export', T, { classId, type: 'summary', studentUids: [issued[0].uid] })).records[0]
+  assert.equal((await latest()).assessment, null)
+  assert.equal((await latest()).assessmentStatus, '최신 제출 미평가')
+  const changedRubric = rubric.map(({ label }) => ({ label: label + ' (변경)', points: 5 }))
+  await call('rubric.save', T, { classId, rubric: changedRubric })
+  await call('assessments.write', T, { ...assessment, submissionVersion: 1, publish: true }, 409)
+  await call('assessments.write', T, { ...assessment, submissionVersion: 2 })
+  assert.equal((await call('projects.inbox', A, scope)).assessment.submissionVersion, 1)
+  assert.equal((await latest()).assessmentStatus, '평가 초안')
+  await call('assessments.write', T, { ...assessment, submissionVersion: 2, publish: true })
   assert.equal((await call('projects.inbox', A, scope)).assessment.submissionVersion, 2)
+  assert.deepEqual((await db.doc(path + '/assessmentResults/1').get()).data().entries, firstAssessment.entries)
+  assert.deepEqual((await latest()).assessment.entries.map(({ label, points }) => ({ label, points })), changedRubric)
   await rule(path + '/assessments/current', A, 200)
   await rule(path + '/assessments/current', B, 403)
+  await rule(path + '/assessmentResults/2', A, 200)
+  await rule(path + '/assessmentResults/2', B, 403)
+  await call('classes.export', A, { classId, type: 'summary' }, 403)
+  await call('classes.export', secondTeacher.idToken, { classId, type: 'summary' }, 403)
   console.log('통과 · 피드백 편집 이력·읽음·응답, 학생별 알림, 제출 버전, 평가 초안과 공개')
+
+  const otherClass = await call('classes.create', secondTeacher.idToken, { name: '다른 가상 학급', prefix: 'OTHER' })
+  await db.collection('todaysFitUsers').doc('qa-outside-' + runId).set({
+    classId: otherClass.id, studentCode: 'FIT-OUTSIDE', alias: '외부 학급 표식',
+  })
+  await call('classes.records', T, { classId: otherClass.id }, 403)
+  for (const type of exportTypes) {
+    await call('classes.export', T, { classId: otherClass.id, type, studentUids: [issued[0].uid] }, 403)
+  }
+  const testDate = new Date('2026-12-04T15:01:02Z')
+  const legacyScore = {
+    published: true, entries: firstAssessment.entries.map(({ score, ...entry }) => entry), finalFeedback: firstAssessment.finalFeedback,
+    publishedAt: testDate,
+  }
+  const seedSubmission = async (index, status, version = 1) => {
+    const target = opened[index].project
+    const ref = db.collection('todaysFitProjects').doc(target.id)
+    const batch = db.batch()
+    batch.update(ref, { status, submissionVersion: version, submittedAt: testDate, projectTitle: FieldValue.delete() })
+    for (let i = 1; i <= version; i++) {
+      batch.set(ref.collection('submissions').doc(String(i)), { version: i, ownerUid: target.ownerUid, submittedAt: testDate, draft })
+    }
+    await batch.commit()
+    return ref
+  }
+  await seedSubmission(2, 'submitted')
+  await seedSubmission(3, 'revision_requested')
+  await seedSubmission(4, 'resubmitted', 2)
+  const draftRef = await seedSubmission(5, 'submitted')
+  await call('assessments.write', T, { ...assessment, projectId: draftRef.id, finalFeedback: 'PRIVATE-DRAFT-MARKER' })
+  const oldRef = await seedSubmission(6, 'completed')
+  await oldRef.collection('assessments').doc('current').set({ ...legacyScore, submissionVersion: 1 })
+  const legacyFeedback = await oldRef.collection('feedback').add({
+    stageId: 'review', feedbackType: '최종 종합 피드백', title: '이전 피드백', teacherUid: teacher.localId,
+    feedbackText: '쉼표, "인용"\n둘째 줄', createdAt: testDate,
+  })
+  await call('feedback.write', T, {
+    projectId: oldRef.id, feedbackId: legacyFeedback.id, stageId: 'review', feedbackType: '최종 종합 피드백',
+    title: '이전 피드백', feedbackText: '쉼표, "인용"\n둘째 줄',
+  })
+  const oldDetail = await call('projects.detail', studentCredentials[6].idToken, { projectId: oldRef.id })
+  assert.equal(oldDetail.project.projectTitle, '')
+  assert.equal(oldDetail.feedback[0].submissionVersion, undefined)
+  assert.equal((await oldRef.collection('assessmentResults').get()).size, 0)
+  assert.deepEqual(assessmentMetrics(oldDetail.assessment), { total: 15, maximum: 16, percentage: 93.75 })
+  const unknownRef = await seedSubmission(7, 'completed')
+  await unknownRef.collection('assessments').doc('current').set(legacyScore)
+  const unknownDetail = await call('projects.detail', studentCredentials[7].idToken, { projectId: unknownRef.id })
+  assert.equal(unknownDetail.assessment.submissionVersion, undefined)
+  const zeroRef = await seedSubmission(8, 'submitted')
+  await call('assessments.write', T, {
+    ...assessment, projectId: zeroRef.id, publish: true, levels: assessment.levels.map(item => ({ ...item, level: 0 })),
+  })
+  await call('students.manage', T, { uid: issued[9].uid, operation: 'disable' })
+  await call('projects.detail', studentCredentials[9].idToken, { projectId: opened[9].project.id }, [401, 403])
+  await rule('todaysFitProjects/' + opened[9].project.id, studentCredentials[9].idToken, 403)
+  const textFixture = '=1+2, "인용"\n둘째 줄'
+  opened[10].draft.brief.impression = textFixture
+  await call('projects.save', studentCredentials[10].idToken, {
+    projectId: opened[10].project.id, expectedRevision: 1, draft: opened[10].draft,
+  })
+  const extra = await call('projects.open', studentCredentials[11].idToken, { newProject: true })
+  const recordsStart = performance.now()
+  const classRecords = await call('classes.records', T, { classId })
+  const timings = { 'classes.records': { ms: Math.round(performance.now() - recordsStart), bytes: Buffer.byteLength(JSON.stringify(classRecords)) } }
+  assert.equal(classRecords.students.length, classSize)
+  assert.equal(classRecords.projects.length, classSize + 1)
+  assert.ok(classRecords.projects.some(item => item.id === extra.project.id))
+  const exported = {}
+  const files = new Map()
+  const exportScope = { classId, studentUids: [...issued.slice(0, 49).map(item => item.uid), 'qa-outside-' + runId] }
+  assert.equal((await call('classes.export', T, { ...exportScope, type: 'roster' })).records.length, 49)
+  const keyFor = {
+    roster: r => r.studentCode, progress: r => r.projectId, summary: r => r.studentCode,
+    assessment: r => JSON.stringify([r.projectId, r.submissionVersion]),
+    feedback: r => JSON.stringify([r.projectId, r.feedbackId]),
+    learning: r => JSON.stringify([r.projectId, r.submissionVersion, r.stageName, r.item]),
+  }
+  for (const type of exportTypes) {
+    const start = performance.now()
+    const payload = await call('classes.export', T, { classId, type, studentUids: issued.map(item => item.uid) })
+    const apiMs = Math.round(performance.now() - start)
+    const keys = payload.records.map(keyFor[type])
+    assert.equal(new Set(keys).size, keys.length, type + ' unique rows')
+    assert.ok(payload.records.every(item => results.some(student => student.studentCode === item.studentCode)))
+    const raw = JSON.stringify(payload)
+    assert.doesNotMatch(raw, /"pin"|"password"|"token"|"teacherUid"|"imageId":\s*"data:/i)
+    for (const student of results) assert.ok(!raw.includes(student.pin))
+    const { prefix, columns } = exportDefinition(type)
+    const rows = rowsForExport(type, payload)
+    const csv = csvText(columns, rows)
+    assert.ok(Buffer.from(csv).subarray(0, 3).equals(Buffer.from([0xef, 0xbb, 0xbf])))
+    assert.ok(rows.every(row => row.length === columns.length))
+    exported[type] = payload.records
+    files.set(prefix + '.csv', csv)
+    timings[type] = { ms: apiMs, bytes: Buffer.byteLength(raw), records: keys.length, csvRows: rows.length }
+  }
+  assert.equal(exported.roster.length, classSize)
+  assert.equal(exported.progress.length, classSize + 1)
+  assert.equal(exported.summary.length, classSize)
+  assert.ok(['미시작', '진행 중', '제출 완료', '수정 요청', '재제출 완료', '평가 완료'].every(status =>
+    exported.progress.some(row => row.statusName === status)))
+  assert.equal(exported.summary.filter(row => row.active === false).length, 1)
+  assert.ok(exported.summary.some(row => row.assessmentStatus === '평가 초안'))
+  assert.equal(exported.summary.find(row => row.projectId === unknownRef.id).assessment, null)
+  assert.equal(exported.assessment.filter(row => row.assessment).length, 5)
+  assert.equal(exported.assessment.filter(row => row.projectId === project && row.assessment).length, 2)
+  assert.equal(exported.assessment.find(row => row.projectId === unknownRef.id && row.assessment).submissionVersion, '')
+  assert.equal(exported.assessment.find(row => row.projectId === draftRef.id).assessment, null)
+  assert.equal(exported.assessment.find(row => row.projectId === zeroRef.id).assessment.totalScore, 0)
+  assert.equal(exported.feedback.length, 2)
+  assert.equal(exported.feedback.find(row => row.feedbackId === feedbackId).response.adoption, '반영')
+  assert.equal(exported.feedback.find(row => row.feedbackId === legacyFeedback.id).submissionVersion, '')
+  assert.ok(exported.learning.some(row => row.projectId === project && row.submissionVersion === 1))
+  assert.ok(exported.learning.some(row => row.projectId === project && row.submissionVersion === 2))
+  assert.ok(exported.learning.some(row => row.content === textFixture))
+  assert.ok(files.get('fit-learning-records.csv').includes(csvText([], [[textFixture]]).slice(3)))
+  assert.ok(files.get('fit-feedback.csv').includes('"쉼표, ""인용""\n둘째 줄"'))
+  assert.ok(files.get('fit-students.csv').includes('"\u200c001"'))
+  assert.ok(files.get('fit-assessment.csv').includes('"15","16","93.75"'))
+  assert.ok(files.get('fit-assessment.csv').includes('"0","20","0"'))
+  assert.ok(!files.get('fit-assessment.csv').includes('PRIVATE-DRAFT-MARKER'))
+  const firstForty = new Set(results.slice(0, 40).map(student => student.studentCode))
+  for (const type of exportTypes) {
+    const subset = await call('classes.export', T, { classId, type, studentUids: issued.slice(0, 40).map(item => item.uid) })
+    const expected = exported[type].filter(row => firstForty.has(row.studentCode)).map(keyFor[type]).sort()
+    assert.deepEqual(subset.records.map(keyFor[type]).sort(), expected, type + ' exact 40-student scope')
+  }
+  console.log('통과 · 가상 학생 40명 별도 범위의 6종 내보내기, 누락 및 중복 검사')
+  const oldRoot = await oldRef.get()
+  await oldRef.update({ status: 'resubmitted', submissionVersion: 2 })
+  await call('assessments.write', T, { ...assessment, projectId: oldRef.id, publish: true })
+  assert.equal((await oldRef.collection('assessmentResults').doc('1').get()).data().submissionVersion, 1)
+  assert.deepEqual((await oldRef.collection('assessmentResults').doc('1').get()).data().entries, legacyScore.entries)
+  assert.equal(oldRoot.data().submissionVersion, 1)
+  if (artifactDir) {
+    await mkdir(artifactDir, { recursive: true })
+    for (const [name, csv] of files) await writeFile(join(artifactDir, name), csv)
+    await writeFile(join(artifactDir, 'emulator-measurements.json'), JSON.stringify(timings, null, 2))
+    await writeFile(join(artifactDir, 'assessment-fixture.json'), JSON.stringify(oldDetail.assessment))
+  }
+  console.log('통과 · 50명, 51개 프로젝트, CSV 6종, 기존 평가와 피드백, 권한 및 버전 연결', timings)
+
+  await Promise.all(Array.from({ length: 24 }, (_, index) => seedSubmission(index + 20, 'resubmitted', 2)))
+  const stressScope = { classId, type: 'learning', studentUids: issued.map(item => item.uid) }
+  const stressStart = performance.now()
+  let splits = 0
+  const stress = await fetchClassExport(async (action, data) => {
+    const response = await call(action, T, data, [200, 413])
+    if (response.error) {
+      assert.match(response.error, /내보낼 기록이 많습니다/)
+      splits++
+      throw Object.assign(new Error(response.error), { status: 413 })
+    }
+    return response
+  }, stressScope)
+  assert.ok(splits > 0)
+  assert.equal(new Set(stress.records.map(keyFor.learning)).size, stress.records.length)
+  for (let index = 20; index < 44; index++) {
+    const required = stress.records.filter(item => item.projectId === opened[index].project.id)
+    assert.deepEqual(new Set(required.map(item => item.submissionVersion)), new Set([1, 2]))
+  }
+  timings.learningStress = {
+    ms: Math.round(performance.now() - stressStart), bytes: Buffer.byteLength(JSON.stringify(stress)), records: stress.records.length, splits,
+  }
+  const stressCsv = csvText(exportDefinition('learning').columns, rowsForExport('learning', stress))
+  assert.ok(stressCsv.includes('수정 · 발표에서 단정한 어깨선을 강조하고'))
+  if (artifactDir) {
+    await writeFile(join(artifactDir, 'fit-learning-records-stress.csv'), stressCsv)
+    await writeFile(join(artifactDir, 'emulator-measurements.json'), JSON.stringify(timings, null, 2))
+  }
+  console.log('통과 · 대용량 내보내기 분할 재요청', timings.learningStress)
 
   const { pin } = await call('students.manage', T, { uid: a.project.ownerUid, operation: 'reset' })
   await call('session', A, {}, [401, 403])
