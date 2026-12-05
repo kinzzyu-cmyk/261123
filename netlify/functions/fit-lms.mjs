@@ -78,7 +78,7 @@ export function createHandler(getServices = services) {
         case 'students.manage': return json(await manageStudent(deps, actor, data))
         case 'projects.open': return json(await openProject(db, actor, data))
         case 'projects.detail': return json(await projectDetail(db, actor, data.projectId))
-        case 'projects.inbox': return json(await projectInbox(db, actor, data.projectId, data.inboxVersion))
+        case 'projects.inbox': return json(await projectInbox(db, actor, data.projectId, data.inboxVersion, data.submissionVersion))
         case 'projects.list': return json(await listProjects(db, actor))
         case 'projects.save': return json(await saveProject(db, actor, data))
         case 'projects.submit': return json(await saveProject(db, actor, data, true))

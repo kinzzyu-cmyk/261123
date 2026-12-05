@@ -1,3 +1,6 @@
+import { feedbackStatus } from './feedbackStatus.js'
+import { learningRecordLabel } from './learningFields.js'
+
 const exportDefinitions = Object.freeze({
   roster: {
     prefix: 'fit-students',
@@ -13,11 +16,11 @@ const exportDefinitions = Object.freeze({
   },
   learning: {
     prefix: 'fit-learning-records',
-    columns: ['학습자 코드', '표시 이름', '학급', '프로젝트 식별자', '제출 버전', '학습 단계', '기록 항목', '기록 내용', '저장 일시'],
+    columns: ['학습자 코드', '표시 이름', '학급', '프로젝트 식별자', '제출 버전', '학습 단계', '기록 항목', '기록 항목 코드', '기록 내용', '저장 일시'],
   },
   feedback: {
     prefix: 'fit-feedback',
-    columns: ['학습자 코드', '표시 이름', '학급', '프로젝트 식별자', '제출 버전', '학습 단계', '피드백 식별자', '피드백 유형', '교사 피드백 내용', '피드백 작성 일시', '학생 읽음 여부', '새로 알게 된 점', '피드백 반영 여부', '수정한 요소', '수정 또는 미반영 이유', '학생 응답 일시'],
+    columns: ['학습자 코드', '표시 이름', '학급', '프로젝트 식별자', '제출 버전', '학습 단계', '피드백 식별자', '피드백 유형', '교사 피드백 내용', '피드백 작성 일시', '학생 읽음 여부', '새로 알게 된 점', '피드백 반영 여부', '수정한 요소', '수정 또는 미반영 이유', '학생 응답 일시', '학생 반영 기록 상태', '재제출 상태', '확인된 재제출 버전', '최신 제출 평가 상태'],
   },
   summary: {
     prefix: 'fit-class-summary',
@@ -31,7 +34,7 @@ export function csvText(headers, rows) {
   const cell = value => {
     const raw = String(value ?? '')
     const typedValue = /^0\d+$/.test(raw) ? '\u200c' + raw : raw
-    const protectedValue = /^[\t\r\n]|^\s*[=+\-@＝＋－＠]/u.test(typedValue) ? "'" + typedValue : typedValue
+    const protectedValue = /^\s*[\p{Cc}\p{Cf}]|^[\s\p{Cc}\p{Cf}]*[=+\-@＝＋－＠]/u.test(raw) ? "'" + typedValue : typedValue
     return '"' + protectedValue.replaceAll('"', '""') + '"'
   }
   return '\ufeff' + [headers, ...rows].map(row => row.map(cell).join(',')).join('\r\n')
@@ -103,15 +106,22 @@ export function rowsForExport(type, payload) {
         return assessment.entries.map(entry => [...base, entry.label, value(entry.points), value(assessmentScore(entry)), entry.rationale, ...tail])
       })
     case 'learning':
-      return records.map(row => [row.studentCode, row.alias, row.className, row.projectId, value(row.submissionVersion), row.stageName, row.item, value(row.content), formatKst(row.savedAt)])
+      return records.map(row => [row.studentCode, row.alias, row.className, row.projectId, value(row.submissionVersion), row.stageName,
+        learningRecordLabel(row.stageName, row.item), row.item, value(row.content), formatKst(row.savedAt)])
     case 'feedback':
-      return records.map(row => [row.studentCode, row.alias, row.className, row.projectId, value(row.submissionVersion), row.stageName, row.feedbackId, row.feedbackType, row.feedbackText, formatKst(row.createdAt), row.readAt ? '읽음' : '미확인', row.response?.insight ?? '', row.response?.adoption ?? '미응답', row.response?.change ?? '', row.response?.reason ?? '', formatKst(row.response?.updatedAt)])
+      return records.map(row => {
+        const status = feedbackStatus(row)
+        return [row.studentCode, row.alias, row.className, row.projectId, value(row.submissionVersion), row.stageName, row.feedbackId,
+          row.feedbackType, row.feedbackText, formatKst(row.createdAt), status.read, row.response?.insight ?? '', row.response?.adoption ?? '',
+          row.response?.change ?? '', row.response?.reason ?? '', formatKst(row.response?.updatedAt), status.response, status.resubmission,
+          status.resubmittedVersion, status.assessment]
+      })
     case 'summary':
       return records.map(row => {
         const assessment = row.assessment?.published === true && row.assessment.submissionVersion === row.submissionVersion ? row.assessment : null
         const metrics = assessmentMetrics(assessment)
         const scores = assessment?.entries?.map(entry => `${entry.label}: ${assessmentScore(entry) ?? ''}/${entry.points}`).join(' | ') ?? ''
-        return [row.studentCode, row.alias, row.className, row.grade, row.number, row.active ? '활성' : '비활성', row.projectId, row.stageName, value(row.progress), row.statusName, value(row.submissionVersion), formatKst(row.submittedAt), booleanName(row.hasFeedback), row.hasResponse ? '반영 기록 있음' : row.hasFeedback ? '미응답' : '', row.assessmentStatus, scores, value(metrics.total), value(metrics.maximum), value(metrics.percentage), assessment?.finalFeedback ?? '', formatKst(assessment?.publishedAt), formatKst(row.lastAccessAt)]
+        return [row.studentCode, row.alias, row.className, row.grade, row.number, row.active ? '활성' : '비활성', row.projectId, row.stageName, value(row.progress), row.statusName, value(row.submissionVersion), formatKst(row.submittedAt), booleanName(row.hasFeedback), row.hasResponse ? '반영 기록 있음' : row.hasFeedback ? '반영 기록 미작성' : '', row.assessmentStatus, scores, value(metrics.total), value(metrics.maximum), value(metrics.percentage), assessment?.finalFeedback ?? '', formatKst(assessment?.publishedAt), formatKst(row.lastAccessAt)]
       })
     default:
       throw new Error('지원하지 않는 CSV 유형입니다.')

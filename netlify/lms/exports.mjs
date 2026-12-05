@@ -1,5 +1,6 @@
 import { assignedClass } from './accounts.mjs'
 import { boundedArray, id, invalid } from './model.mjs'
+import { feedbackResolution, matchesPublishedVersion, needsResubmissionHistory, submissionHeaders } from './feedbackStatus.mjs'
 
 const stageNames = {
   home: '수업 시작', brief: 'DESIGN BRIEF · 의뢰 조건 분석', 'first-fit': 'MY FIRST FIT · 첫 코디와 사전 예측',
@@ -63,8 +64,7 @@ function assessmentStatus(project, assessment, hasDraft = false) {
   return '미평가'
 }
 
-const matchesVersion = (project, assessment) => Number.isInteger(project.submissionVersion) && project.submissionVersion > 0
-  && assessment?.published === true && assessment.submissionVersion === project.submissionVersion
+const matchesVersion = (project, assessment) => matchesPublishedVersion(project.submissionVersion, assessment)
 const latestDraft = (project, draft) => draft?.published === false && draft.submissionVersion === project.submissionVersion
 
 function exportedAssessment(assessment) {
@@ -183,15 +183,23 @@ export async function classExport(db, actor, data) {
     const nested = await mapLimit(projects, 8, async project => {
       const ref = projectCollection(db).doc(project.id)
       const student = profiles.get(project.ownerUid)
-      const [feedback, responses] = await Promise.all([ref.collection('feedback').get(), ref.collection('responses').get()])
+      const feedback = rows(await ref.collection('feedback').get())
+      if (!feedback.length) return []
+      const [responses, evaluation, versions] = await Promise.all([
+        ref.collection('responses').get(),
+        project.submissionVersion > 0 ? ref.collection('assessments').doc('current').get() : null,
+        needsResubmissionHistory(project, feedback) ? submissionHeaders(ref) : [],
+      ])
       const responseMap = new Map(rows(responses).map(response => [response.id, response]))
-      return rows(feedback).map(item => {
+      return feedback.map(item => {
         const response = responseMap.get(item.id)
         const { insight, adoption, change, reason, updatedAt } = response ?? {}
         return {
           ...common(student, project), submissionVersion: item.submissionVersion ?? '', stageName: stageNames[item.stageId] ?? item.stageId,
           feedbackId: item.id, feedbackType: item.feedbackType ?? '', feedbackText: item.feedbackText ?? '',
           createdAt: item.createdAt ?? item.updatedAt, readAt: item.readAt ?? null,
+          revisionRequested: item.revisionRequested === true, resubmitRequired: item.resubmitRequired === true,
+          ...feedbackResolution(item, project, versions, evaluation?.data()),
           response: response ? { insight, adoption, change, reason, updatedAt } : null,
         }
       })
@@ -200,7 +208,8 @@ export async function classExport(db, actor, data) {
   }
   const records = await mapLimit(students, 8, async student => {
     const owned = projects.filter(project => project.ownerUid === student.id)
-    const project = owned.find(item => item.id === student.activeProjectId) ?? owned.sort((a, b) => milliseconds(b.updatedAt) - milliseconds(a.updatedAt))[0]
+    const project = owned.sort((a, b) => milliseconds(b.updatedAt) - milliseconds(a.updatedAt) ||
+      milliseconds(b.createdAt) - milliseconds(a.createdAt) || Number(b.id === student.activeProjectId) - Number(a.id === student.activeProjectId))[0]
     if (!project) return { ...common(student), hasFeedback: false, hasResponse: false, assessmentStatus: '미평가', assessment: null }
     const ref = projectCollection(db).doc(project.id)
     const [feedback, responses, result] = await Promise.all([

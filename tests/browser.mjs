@@ -111,7 +111,12 @@ try {
   }
   async function page(fn, ...args) {
     const expression = `(${fn})(...${JSON.stringify(args)})`
-    const response = await call('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true })
+    // Include the test call site if an asynchronous browser action times out.
+    const context = new Error()
+    const response = await call('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true }).catch(error => {
+      context.message = error.message
+      throw context
+    })
     if (response.exceptionDetails) throw new Error(response.exceptionDetails.exception?.description ?? response.exceptionDetails.text)
     return response.result.value
   }
@@ -722,8 +727,13 @@ try {
         if (action === 'classes.records') return { group, students: [student], projects: [project] }
         if (action === 'projects.detail') return {
           project, profile: student, draft: after, stageData: {}, versions,
-          feedback: [{ id: 'comment', stageId: 'studio', submissionVersion: 1, title: '계단 검사', feedbackText: '보폭을 확인하세요.',
-            response: { reason: '실제 보행으로 확인했어요.' } }],
+          feedback: [
+            { id: 'comment', stageId: 'studio', submissionVersion: 1, title: '계단 검사', feedbackText: '보폭을 확인하세요.',
+              response: { reason: '실제 보행으로 확인했어요.' } },
+            { id: 'without-response', stageId: 'studio', submissionVersion: 1, title: '응답 작성은 별개', feedbackType: '수정 요청',
+              feedbackText: '이동 동작을 확인하세요.', resubmitRequired: true, resubmittedVersion: 2, evaluatedVersion: 2,
+              readAt: '2026-12-05T02:00:00Z', response: null },
+          ],
         }
         if (action === 'projects.version') {
           const { id, ...snapshot } = versions.find(record => record.id === data.version)
@@ -762,6 +772,7 @@ try {
   assert.equal(compared.rows[1][1], '이동이 불편하다.')
   assert.match(compared.rows[1][2], /걸린다\.\n걷는 조건/)
   assert.match(compared.feedback, /Version 1 당시 작성[\s\S]*보폭을 확인하세요\.[\s\S]*실제 보행으로 확인했어요\./)
+  assert.match(compared.feedback, /읽음 · 반영 기록 미작성 · 재제출 완료 \(Version 2\) · 평가 완료/)
   assert.equal(compared.image, 'local-version-fixture')
   assert.equal(compared.nestedBoard, false)
   await click('[data-version-filter="changed"]')
@@ -789,6 +800,8 @@ try {
   assert.deepEqual(await page(() => window.qaVersionCalls), [['classes.list', null], ['classes.records', null],
     ['projects.detail', null], ['projects.version', 'submission-1'], ['projects.version', 'submission-2'],
     ['projects.version', 'submission-1'], ['projects.version', 'submission-3']])
+  await click('#version-test-teacher [data-lms-action="pane"][data-value="feedback"]')
+  await until(() => findText('읽음 · 반영 기록 미작성 · 재제출 완료 (Version 2) · 평가 완료'), '교사 피드백 관리의 독립 상태')
   await call('Emulation.clearDeviceMetricsOverride')
   console.log('통과 · 제출 3개 버전 선택, 변경·추가·삭제·유지, 피드백 연결, 전체 화면과 모바일 가로 스크롤')
 
@@ -821,15 +834,20 @@ try {
   }
   if (lmsSite) {
     assert.equal(new URL(lmsSite).hostname, '127.0.0.1')
+    async function signInQaTeacher() {
+      const { googleToken } = await (await fetch(new URL('/__test-teacher', lmsSite))).json()
+      await page(async () => {
+        const { signInEmulatedTeacher } = await import('/tests/lms-teacher-auth.js')
+        window.qaSignInTeacher = signInEmulatedTeacher
+      })
+      await page(token => window.qaSignInTeacher(token), googleToken)
+    }
     await call('Emulation.clearDeviceMetricsOverride')
     await call('Page.navigate', { url: new URL('#teacher', lmsSite).href })
     await until(() => query('#teacher-login-panel:not(:disabled)'), 'LMS 교사 로그인 화면')
     const credentialFixture = process.env.FIT_QA_EMULATOR_CREDENTIAL_ONLY === '1'
     if (credentialFixture) {
-      await page(async () => {
-        const { signInEmulatedTeacher } = await import('/tests/lms-teacher-auth.js')
-        await signInEmulatedTeacher()
-      })
+      await signInQaTeacher()
     } else {
     const { googleToken } = await (await fetch(new URL('/__test-teacher', lmsSite))).json()
     await call('Runtime.evaluate', { expression: "document.querySelector('#teacher-login-panel').click()", userGesture: true })
@@ -971,10 +989,7 @@ try {
     assert.equal(await findText(evidence), false)
     await click('#lms-guest a[href="#teacher"]')
     await until(() => query('#teacher-login-panel'), '교사 재로그인')
-    await page(async () => {
-      const { signInEmulatedTeacher } = await import('/tests/lms-teacher-auth.js')
-      await signInEmulatedTeacher()
-    })
+    await signInQaTeacher()
     await until(() => query('[data-lms-action="pane"]:not(:disabled)'), '교사 대시보드 재접속')
     if (await get('select[name="classId"]') !== classId) await fill('select[name="classId"]', classId)
     await until(() => query('[data-lms-action="record"]:not(:disabled)'), '학생 과정 조회 버튼')
@@ -1007,6 +1022,92 @@ try {
     await press('feedback-open')
     await until(() => query('[data-route="lab"]'), '피드백에서 해당 학습 단계로 이동')
     await until(() => page(() => document.querySelector('#lms-feedback').textContent === '선생님의 피드백'), '읽은 피드백 알림 해제')
+    await until(() => page(() => document.querySelector('#cloud-message')?.textContent.includes('모든 변경사항이 저장되었습니다')), '제출 검증 전 자동 저장 완료')
+    const projectId = await page(async () => {
+      const [{ getEmulatedLmsUser }, { createDemoSession }, { saveLabSnapshot }] = await Promise.all([
+        import('/tests/lms-teacher-auth.js'), import('/src/demo.js'), import('/src/fitLab.js'),
+      ])
+      window.qaFeedbackRequest = async (action, data = {}) => {
+        const token = await getEmulatedLmsUser().getIdToken()
+        const response = await fetch('/.netlify/functions/fit-lms?action=' + action, {
+          method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token }, body: JSON.stringify(data),
+        })
+        const payload = await response.json()
+        if (!response.ok) throw new Error(`${action} (${response.status}) ${payload.error}`)
+        return payload
+      }
+      const [project] = await window.qaFeedbackRequest('projects.list')
+      const detail = await window.qaFeedbackRequest('projects.detail', { projectId: project.id })
+      const draft = createDemoSession().workspace.active
+      draft.firstFit.imageId = detail.draft.firstFit.imageId
+      draft.savedPrediction = { prediction: draft.firstFit.prediction, predictionReason: draft.firstFit.predictionReason }
+      draft.recommendationGenerated = true
+      draft.recommendedConditions = { ...draft.conditions }
+      draft.lab.history = [saveLabSnapshot(draft)]
+      draft.studio.works[0].imageId = draft.studio.imageId = draft.firstFit.imageId
+      draft.studio.replacements = { outer: draft.studio.works[0].id }
+      draft.studio.replaceReason = '발표용 어깨선을 유지하여 상하 비례를 조정한다.'
+      draft.completedSteps = ['brief', 'first-fit', 'recommendation', 'lab', 'studio', 'review', 'board']
+      draft.lastRoute = 'board'
+      const result = await window.qaFeedbackRequest('projects.submit', { projectId: project.id, draft, expectedRevision: detail.project.revision })
+      if (result.submissionVersion !== 1) throw new Error('최초 제출 버전이 다릅니다.')
+      return project.id
+    })
+    async function becomeQaTeacher() {
+      await click('#lms-logout')
+      await until(() => query('#lms-guest:not([hidden])'), '학생 세션 종료')
+      await click('#lms-guest a[href="#teacher"]')
+      await until(() => query('#teacher-login-panel:not(:disabled)'), '교사 로그인 준비')
+      await signInQaTeacher()
+      await until(() => query('[data-lms-action="pane"]:not(:disabled)'), '교사 세션')
+    }
+    async function becomeQaStudent() {
+      await click('#lms-logout')
+      await until(() => query('#lms-guest:not([hidden])'), '교사 세션 종료')
+      await click('#lms-guest a[href="#student-login"]')
+      await until(() => query('#student-login-form button:not(:disabled)'), '학생 로그인 준비')
+      await fill('#student-login-form [name="code"]', code)
+      await fill('#student-login-form [name="pin"]', pin)
+      await click('#student-login-form [type="submit"]')
+      await until(() => query('#lms-member:not([hidden])'), '학생 세션')
+    }
+    await becomeQaTeacher()
+    const { feedbackId } = await page(projectId => window.qaFeedbackRequest('feedback.write', {
+      projectId, stageId: 'studio', feedbackType: '수정 요청', title: '재제출 상태 확인', feedbackText: '상하 비례를 확인하세요.',
+      revisionRequested: true, resubmitRequired: true,
+    }), projectId)
+    await becomeQaStudent()
+    await click('#lms-feedback')
+    await until(() => findText('반영 기록 미작성 · 재제출 필요'), '재제출 전 독립 상태 확인')
+    assert.equal(await page(async (projectId, feedbackId) => {
+      await window.qaFeedbackRequest('feedback.read', { projectId, feedbackId })
+      const detail = await window.qaFeedbackRequest('projects.detail', { projectId })
+      detail.draft.studio.replaceReason = '걷는 동작을 확인하여 재킷의 비례를 다시 조정했다.'
+      return (await window.qaFeedbackRequest('projects.submit', {
+        projectId, draft: detail.draft, expectedRevision: detail.project.revision,
+      })).submissionVersion
+    }, projectId, feedbackId), 2)
+    await becomeQaTeacher()
+    await page((projectId) => window.qaFeedbackRequest('assessments.write', {
+      projectId, submissionVersion: 2, publish: true,
+      levels: [4, 4, 4, 3].map(score => ({ score, rationale: '보행과 비례를 확인했다.' })), finalFeedback: '재제출 작품 평가 완료',
+    }), projectId)
+    await becomeQaStudent()
+    await click('#lms-feedback')
+    const completedFeedback = () => findText('읽음 · 반영 기록 미작성 · 재제출 완료 (Version 2) · 평가 완료')
+    await until(completedFeedback, '재로그인 후 반영 미작성·재제출·평가 완료 상태')
+    assert.ok(await findText('평가 대상 제출 버전 2'))
+    await page(() => { window.qaBeforeAssessmentReload = true })
+    await call('Page.reload')
+    await until(() => page(() => !window.qaBeforeAssessmentReload), '평가 후 페이지 새로고침')
+    await until(completedFeedback, '새로고침 후 재제출 및 평가 상태 유지')
+    await visit('brief')
+    assert.ok(await query('[data-path="brief.impression"]:disabled'))
+    assert.ok(await findText('평가 완료'))
+    await visit('board')
+    assert.equal(await query('[data-action="final-submit"]'), false)
+    assert.ok(await query('[data-action="new-project"]:not(:disabled)'))
+    console.log('통과 · 학생 화면에서 반영 미작성·재제출·평가 독립 상태 및 평가 후 새로고침·편집 제한')
     await call('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true })
     assert.ok(await page(() => document.documentElement.scrollWidth <= window.innerWidth))
     assert.deepEqual(errors, [], 'LMS 브라우저 콘솔 오류')

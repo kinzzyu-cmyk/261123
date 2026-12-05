@@ -3,6 +3,7 @@ import { firstFit, historyView, outfitComparison, recommendationBase, styleBoard
 import { assessmentMetrics, assessmentScore, csvText, downloadExport, fetchClassExport } from './csvExport.js'
 import { printPortfolio } from '../printPortfolio.js'
 import { feedbackForVersions, submissionLabel, versionComparison } from './versionComparison.js'
+import { feedbackStatus } from './feedbackStatus.js'
 
 export { csvText } from './csvExport.js'
 
@@ -87,10 +88,12 @@ function assessmentView(result) {
 }
 
 function feedbackCard(item, student = false, readOnly = false) {
+  const status = feedbackStatus(item)
+  const resubmission = status.resubmittedVersion ? `${status.resubmission} (Version ${status.resubmittedVersion})` : status.resubmission
   return `<article class="card lms-feedback">
     <p class="eyebrow">${stageName(item.stageId)} · ${escape(item.feedbackType)} · ${escape(date(item.updatedAt))}</p>
     <h3>${escape(item.title)}</h3><p class="lms-prose">${escape(item.feedbackText)}</p>
-    <p>${item.readAt ? '읽음' : '미확인'}${item.revisionRequested ? ' · 수정 요청' : ''}${item.resubmitRequired ? ' · 재제출 필요' : ''} · ${item.response ? '학생 응답 있음' : '응답 대기'}</p>
+    <p class="lms-feedback-state">${escape([status.read, status.response, resubmission, status.assessment].join(' · '))}</p>
     ${item.response ? list(item.response, { insight: '새로 알게 된 점', adoption: '반영 여부', change: '수정한 요소', reason: '수정·미반영 이유' }) : ''}
     ${item.response?.imageId ? `<img class="asset" data-image="${escape(item.response.imageId)}" alt="피드백 반영 후 학생 작품" hidden>` : ''}
     ${student ? `${action('읽음 처리 후 학습 단계로 이동', 'feedback-open', item.id)}
@@ -329,7 +332,7 @@ export function mountTeacher(root, { api, image, notice }) {
         <button class="button primary" type="submit" name="publish" value="true">평가 결과 공개</button></div></form>`)}</div>`
   }
   function exportButtons() {
-    const scope = `${data.group?.name ?? '학급 미선택'} · ${visibleStudents().length}명${search ? ` · 검색 “${escape(search)}”` : ''}${filter ? ` · 상태 ${statusName(filter)}` : ' · 전체 상태'}`
+    const scope = `${escape(data.group?.name ?? '학급 미선택')} · ${visibleStudents().length}명${search ? ` · 검색 “${escape(search)}”` : ''}${filter ? ` · 상태 ${statusName(filter)}` : ' · 전체 상태'}`
     const items = [
       ['전체 학생 목록 CSV', 'export-roster', '코드, 표시 이름, 학급, 학년, 번호, 활성 상태와 등록 일시'],
       ['학습 진행 현황 CSV', 'export-progress', '프로젝트 단계, 진행률, 제출·평가 상태와 주요 저장 일시'],
@@ -339,6 +342,7 @@ export function mountTeacher(root, { api, image, notice }) {
       ['학급 통합 결과 CSV', 'export-summary', '최신 프로젝트와 같은 제출 버전의 진행·피드백·평가 요약'],
     ]
     return card('데이터 내보내기', `<p class="notice"><strong>다운로드 대상</strong> ${scope}</p>
+      <p>과정 평가 결과 CSV는 평가 영역별 상세 분석용이며, 학생별 총점 및 학급 평균 산출에는 학급 통합 결과 CSV를 활용하세요.</p>
       <div class="export-grid">${items.map(([title, command, description]) => `<article class="export-card"><h3>${title}</h3><p>${description}</p>${action('CSV 다운로드', command)}</article>`).join('')}</div>`)
   }
   function display() {
@@ -358,7 +362,7 @@ export function mountTeacher(root, { api, image, notice }) {
       else body = `${action('학생 목록으로 돌아가기', 'clear-record')}${selectedOverview()}${
         pane === 'records' ? `<div class="actions lms-tabs" aria-label="학생별 학습 단계">${tabOptions.map(([key, name]) => action(name, 'stage', key)).join('')}</div>
           ${stageView(detail, stage, compare)}${stage !== 'versions' ? action('학생에게 피드백 작성하기', 'new-feedback', stage) : ''}
-          ${stage === 'board' ? '' : detail.feedback.filter(item => item.stageId === stage).map(item => card('교사 피드백', `<strong>${escape(item.title)}</strong><p class="lms-prose">${escape(item.feedbackText)}</p>`)).join('')}` :
+          ${stage === 'board' ? '' : detail.feedback.filter(item => item.stageId === stage).map(item => feedbackCard(item, false, true)).join('')}` :
         pane === 'feedback' ? feedbackView() : pane === 'assessment' ? assessment() : exportButtons()}`
     }
     root.innerHTML = `<div class="actions lms-tabs" aria-label="교사 관리 메뉴">${panes.map(([key, en, ko]) =>

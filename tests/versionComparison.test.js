@@ -56,3 +56,9 @@ test('피드백은 선택한 버전 범위와 버전 정보가 없는 기존 기
   const feedback = [undefined, 0, 1, 2, 3, 4].map(submissionVersion => ({ submissionVersion }))
   assert.deepEqual(feedbackForVersions(feedback, { version: 3 }, { version: 1 }).map(item => item.submissionVersion), [undefined, 0, 1, 2, 3])
 })
+
+test('요청 버전이 비교 범위보다 이전이어도 범위 안에서 충족된 요청은 표시한다', () => {
+  const fulfilled = { submissionVersion: 1, resubmittedVersion: 3 }
+  const earlier = { submissionVersion: 1, resubmittedVersion: 2 }
+  assert.deepEqual(feedbackForVersions([fulfilled, earlier], { version: 3 }, { version: 4 }), [fulfilled])
+})
