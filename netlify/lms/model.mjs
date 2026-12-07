@@ -118,7 +118,7 @@ export function stagePayloads(draft) {
     lab: draft.lab,
     studio: { ...draft.studio, before: base?.items ?? null, after: base ? modifiedLook(draft, base).items : null },
     review: draft.review,
-    board: { complete: draft.completedSteps.includes('board'), experiment: evidence.saved ? evidence.timestamp : null },
+    board: { complete: draft.completedSteps.includes('board'), experiment: draft.completedSteps.includes('lab') && evidence.saved ? evidence.timestamp : null },
   }
 }
 

@@ -299,6 +299,7 @@ try {
   }))
 
   const draft = createDemoSession().workspace.active
+  draft.brief.problem = '작품·포트폴리오 운반 · 장시간 걷기'
   draft.firstFit.imageId = imageRef
   draft.savedPrediction = { prediction: draft.firstFit.prediction, predictionReason: draft.firstFit.predictionReason }
   draft.recommendationGenerated = true
@@ -570,6 +571,8 @@ try {
   assert.ok(files.get('fit-learning-records.csv').includes(csvText([], [[textFixture]]).slice(3)))
   const learningRows = rowsForExport('learning', { records: exported.learning })
   assert.ok(learningRows.some(row => row[6] === '의뢰인이 원하는 인상' && row[7] === 'impression' && row[8] === textFixture))
+  assert.ok(learningRows.some(row => row[7] === 'problem' && row[8] === '작품·포트폴리오 운반 · 장시간 걷기'))
+  assert.ok(learningRows.some(row => row[7] === 'conditions.purpose' && row[8] === draft.conditions.purpose))
   assert.ok(learningRows.some(row => row[6] === '보드 저장 완료 여부' && row[7] === 'completed' && row[8] === true))
   assert.ok(learningRows.some(row => row[6] === '실험 1 · 조건 B · 걷는 시간(분)' && row[7] === 'history[0].b.walkMinutes'))
   assert.ok(files.get('fit-feedback.csv').includes('"쉼표, ""인용""\n둘째 줄"'))
