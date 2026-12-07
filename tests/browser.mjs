@@ -131,7 +131,29 @@ try {
     input.dispatchEvent(new Event('input', { bubbles: true }))
     input.dispatchEvent(new Event('change', { bubbles: true }))
   }, selector, value)
-  const bind = (path, value) => fill(`[data-path="${path}"]`, value)
+  const bind = (path, value) => page((path, value) => {
+    const direct = [...document.querySelectorAll(`[data-path="${path}"]`)]
+    if (direct.length) {
+      const input = direct[0]
+      if (input.type === 'radio' || input.type === 'checkbox') {
+        const choice = direct.find(item => item.value === value)
+        if (!choice) throw new Error(`선택지가 없습니다: ${path}`)
+        if (!choice.checked) choice.click()
+        return
+      }
+      if (input.tagName === 'SELECT' && ![...input.options].some(option => option.value === value))
+        throw new Error(`선택지가 없습니다: ${path}`)
+      input.value = value
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+      input.dispatchEvent(new Event('change', { bubbles: true }))
+      return
+    }
+    const choices = [...document.querySelectorAll(`[data-multi-path="${path}"]`)]
+    const input = choices.find(item => item.value === value)
+    if (!input) throw new Error(`바인딩 입력을 찾을 수 없습니다: ${path}`)
+    for (const item of choices) if (item !== input && item.checked) item.click()
+    if (!input.checked) input.click()
+  }, path, value)
   const get = selector => page(selector => document.querySelector(selector)?.value, selector)
   async function visit(hash) {
     await click(`nav a[href="#${hash}"]`)
@@ -156,12 +178,53 @@ try {
 
   async function screenshot(name) {
     if (!process.env.QA_SCREENSHOTS) return
+    if (process.env.QA_MASKED_ONLY === '1' && !/-(1440|390)$/.test(name)) return
     await page(async () => {
       document.querySelector('#status').classList.remove('visible')
-      await Promise.allSettled(document.getAnimations().map(animation => animation.finished))
+      const finite = document.getAnimations().filter(animation => Number.isFinite(animation.effect?.getComputedTiming().endTime))
+      await Promise.race([Promise.allSettled(finite.map(animation => animation.finished)), new Promise(resolve => setTimeout(resolve, 300))])
     })
     const { data } = await call('Page.captureScreenshot', { format: 'png' })
     await writeFile(join(process.env.QA_SCREENSHOTS, `fit-${name}.png`), Buffer.from(data, 'base64'))
+  }
+
+  async function captureMasked(name, width, selector = 'main', secrets = []) {
+    await call('Emulation.setDeviceMetricsOverride', { width, height: width === 390 ? 844 : 920, deviceScaleFactor: 1, mobile: width === 390 })
+    const redacted = await page((selector, secrets) => {
+      document.querySelector(selector).scrollIntoView({ block: 'start' })
+      const mask = value => secrets.reduce((text, secret) => secret ? text.replaceAll(secret, '████') : text, value)
+        .replace(/\b(?:FD2-QA|FIT-Q[A-Z0-9-]+)\b|UI 학습자 [AB]/g, '████')
+      const originals = []
+      const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT)
+      while (walker.nextNode()) {
+        const node = walker.currentNode
+        const next = mask(node.nodeValue)
+        if (next !== node.nodeValue) {
+          originals.push([node, node.nodeValue])
+          node.nodeValue = next
+        }
+      }
+      for (const input of document.querySelectorAll('input')) {
+        const next = mask(input.value)
+        if (input.type === 'text' && next !== input.value) {
+          originals.push([input, input.value])
+          input.value = next
+        }
+      }
+      window.qaScreenshotOriginals = originals
+      return originals.length
+    }, selector, secrets)
+    try {
+      await screenshot(name + '-' + width)
+    } finally {
+      if (redacted) await page(() => {
+        for (const [node, value] of window.qaScreenshotOriginals) {
+          if (node.nodeType === Node.TEXT_NODE) node.nodeValue = value
+          else node.value = value
+        }
+      })
+      await call('Emulation.clearDeviceMetricsOverride')
+    }
   }
 
   await call('Runtime.enable')
@@ -207,10 +270,26 @@ try {
   assert.ok(await findText('3차시 프로젝트'))
   await action('continue')
   await until(() => query('main[data-route="brief"]'), '이전 학습 이어하기')
+  assert.equal(await page(() => document.querySelectorAll('.scenario-card').length), 3)
+  await action('select-scenario:interview')
+  assert.ok(await query('[data-action="select-scenario:interview"][aria-pressed="true"]'))
+  assert.equal(await page(() => JSON.parse(localStorage.getItem('todaysFitProjects.v1')).active.conditions.purpose), '면접')
+  await action('select-scenario:field-trip')
+  assert.equal(await page(() => JSON.parse(localStorage.getItem('todaysFitProjects.v1')).active.conditions.activity), '장시간 이동')
+  await action('select-scenario:presentation')
+  assert.ok(await query('[data-action="select-scenario:presentation"][aria-pressed="true"]'))
+  const demand = '[data-multi-path="brief.impression"]'
+  for (const value of ['전문성', '활동성', '심미성', '편안함']) await click(demand + '[value="' + value + '"]')
+  assert.equal(await page(selector => document.querySelectorAll(selector + ':checked').length, demand), 3)
+  await click(demand + '[value="전문성"]')
+  assert.equal(await page(selector => document.querySelectorAll(selector + ':checked').length, demand), 2)
+  await action('save-brief')
+  assert.equal(await page(() => document.querySelector('#percent').textContent), '0%')
+  if (process.env.QA_SCREENSHOTS) await screenshot('brief')
   await bind('learner.code', 'FD2-QA')
   for (const [key, input] of Object.entries({
-    impression: '단정한 인상', problem: '작품을 들고 오래 걷기', presentation: '발표에 어울리는 실루엣',
-    movement: '손을 비우고 편하게 걷기', designProblem: '발표 인상과 이동성의 균형',
+    impression: '단정함', problem: '작품·포트폴리오 운반', presentation: '전문적인 인상',
+    movement: '보폭과 하의 길이', designProblem: '발표 인상과 이동성의 균형',
   })) await bind(`brief.${key}`, input)
   await action('save-brief')
 
@@ -218,8 +297,8 @@ try {
   assert.equal(await query('[data-action="generate"]'), false)
   await visit('first-fit')
   for (const [key, value] of Object.entries({
-    top: '단색 셔츠', bottom: '슬랙스', outer: '재킷', shoes: '로퍼', accessory: '없음',
-    silhouette: 'I 실루엣', reason: '단정한 인상을 준다.',
+    top: '기본 셔츠', bottom: '스트레이트 슬랙스', outer: '테일러드 재킷', shoes: '로퍼', accessory: '없음',
+    silhouette: 'I라인', reason: '전문적인 인상',
   })) await bind(`firstFit.${key}`, value)
   await bind('firstFit.prediction', '밑단을 조금 올린다.')
   await bind('firstFit.predictionReason', '걸을 때 신발에 걸리지 않게 한다.')
@@ -279,9 +358,11 @@ try {
   await bind('lab.selectedLook', '2')
   assert.ok(await findText('LOOK 03 · CREATIVE POINT'))
   await bind('lab.selectedLook', '0')
-  for (const key of ['observation', 'changedDetail', 'maintainedDetail', 'interpretation', 'expectedEffect', 'needsTest']) {
-    await bind(`lab.${key}`, '걷기 조건과 밑단 위치 확인')
-  }
+  await bind('lab.observation', '걷기 조건과 밑단 위치 확인')
+  await bind('lab.changedDetail', '하의')
+  await bind('lab.maintainedDetail', '겉옷')
+  await bind('lab.expectedEffect', 'A가 적합')
+  await bind('lab.needsTest', '계단에서 밑단 간섭을 확인한다.')
   await bind('lab.interpretation', '걷는 시간이 길어져 밑단 위치가 달라졌다.')
   await action('save-lab')
   assert.equal(await page(() => {
@@ -293,16 +374,17 @@ try {
       record.comparison.b.reason.includes('60분')
   }), true)
   await bind('lab.b.walkMinutes', '85')
-  await bind('lab.expectedEffect', '아직 저장하지 않은 효과')
+  await bind('lab.expectedEffect', 'B가 적합')
   await visit('board')
   assert.ok(await findText('마지막 저장 실험'))
-  assert.equal(await findText('아직 저장하지 않은 효과'), false)
+  assert.equal(await findText('B가 적합'), false)
   assert.equal(await findText('85분'), false)
   await action('save-board')
   assert.ok(await query('#board-checklist'))
   assert.ok(await page(() => document.querySelector('#status').textContent.includes('초안')))
   await visit('lab')
   await click('[data-path="lab.unlocked"]')
+  await bind('lab.b.weather', '비 오는 날')
   assert.ok(await query('.warning'))
   await action('save-lab')
   assert.ok(await findText('탐색 기록'))
@@ -351,10 +433,10 @@ try {
   await bind('studio.replacedItem', '겉옷')
   await bind('studio.replaceReason', '짧은 기장으로 상하 비율을 조절한다.')
   await bind('studio.clientConnection', '재킷의 인상은 유지하고 이동을 검토한다.')
-  await bind('studio.maintainedReason', '격식을 위해 로퍼 유지')
-  await bind('studio.colorChange', '브라운 강조')
-  await bind('studio.silhouetteChange', '정돈된 어깨 유지')
-  await bind('studio.proportionChange', '상의 비례 축소')
+  await bind('studio.maintainedReason', '신발')
+  await bind('studio.colorChange', '포인트 컬러')
+  await bind('studio.silhouetteChange', 'I라인')
+  await bind('studio.proportionChange', '의복 길이')
   await action('save-studio')
 
   await visit('review')
@@ -612,23 +694,104 @@ try {
   await until(() => query('main[data-route="board"]'), '선택 기록 불러오기')
   assert.ok(await findText('색의 연결이 좋다.'))
 
-  for (const width of [390, 768, 834, 1024]) {
+  for (const width of [320, 360, 375, 390, 414, 768, 834, 1024]) {
     await call('Emulation.setDeviceMetricsOverride', { width, height: 844, deviceScaleFactor: 1, mobile: true })
     for (const hash of ['home', 'brief', 'first-fit', 'recommendation', 'lab', 'studio', 'review', 'teacher', 'board']) {
       await click('#menu')
+      assert.equal(await page(() => document.querySelector('#menu').getAttribute('aria-expanded')), 'true')
       await visit(hash)
+      assert.equal(await page(() => document.querySelector('#menu').getAttribute('aria-expanded')), 'false')
+      assert.ok(await page(() => document.querySelector('#current-step').textContent && document.querySelector('#percent').textContent.endsWith('%')))
       assert.ok(await page(() => document.documentElement.scrollWidth <= innerWidth + 1), `${width}px · ${hash} 가로 넘침`)
       if (width === 390 && hash === 'home') await screenshot('mobile')
+      if (width === 390 && hash === 'brief') await screenshot('mobile-brief')
     }
+  }
+  await call('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true })
+  await visit('brief')
+  assert.equal(await page(() => getComputedStyle(document.querySelector('#steps')).position), 'fixed')
+  await page(() => document.querySelector('[data-path="brief.designProblem"]').focus())
+  assert.equal(await page(() => getComputedStyle(document.querySelector('#steps')).position), 'static')
+  await page(() => document.activeElement.blur())
+  assert.equal(await page(() => getComputedStyle(document.querySelector('#steps')).position), 'fixed')
+  await click('#steps a[href="#first-fit"]')
+  await until(() => query('main[data-route="first-fit"]'), '하단 다음 단계 이동')
+  await click('#steps a[href="#brief"]')
+  await until(() => query('main[data-route="brief"]'), '하단 이전 단계 이동')
+  await call('Emulation.clearDeviceMetricsOverride')
+  if (process.env.QA_SCREENSHOTS) for (const hash of ['home', 'brief', 'first-fit', 'recommendation', 'lab', 'studio', 'review', 'board']) {
+    await visit(hash)
+    for (const width of [1440, 390]) await captureMasked(hash, width, hash === 'home' ? '.masthead' : 'main', ['FD2-QA'])
   }
   for (const [entry, hash] of [['student.html', 'brief'], ['teacherMonitor.html', 'teacher']]) {
     await call('Page.navigate', { url: new URL(entry, site).href })
     await until(() => query(`main[data-route="${hash}"]`), entry)
   }
   assert.deepEqual(errors, [], '브라우저 콘솔 오류')
-  console.log('통과 · 재로딩, 교사 평가, 프로젝트 보관·불러오기, 이전 저장키 보존, 390/768/834/1024px 메뉴와 레이아웃, 콘솔')
+  console.log('통과 · 재로딩, 교사 평가, 프로젝트 보관·불러오기, 이전 저장키 보존, 320/360/375/390/414/768/834/1024px 메뉴와 레이아웃, 콘솔')
 
   await call('Emulation.clearDeviceMetricsOverride')
+  const stored = () => page(() => JSON.parse(localStorage.getItem('todaysFitProjects.v1')).active)
+  await visit('brief')
+  const original = await stored()
+  await page(() => { window.confirm = () => false })
+  await action('select-scenario:interview')
+  assert.deepEqual(await stored(), original, '취소 후 저장 프로젝트 원문')
+  await page(() => { window.confirm = () => true })
+  for (const [scenario, purpose, changed] of [
+    ['interview', '면접', '하의'], ['field-trip', '전시회 관람', '변화 없음'],
+  ]) {
+    await visit('brief')
+    await action('select-scenario:' + scenario)
+    await page(() => { window.qaBeforeScenarioReload = true })
+    await call('Page.reload')
+    await until(() => page(() => !window.qaBeforeScenarioReload && !!document.querySelector('.scenario-card')), '시나리오 문서 새로고침')
+    await until(() => query('[data-action="select-scenario:' + scenario + '"][aria-pressed="true"]'), '시나리오 새로고침 복원')
+    const switched = await stored()
+    assert.equal(switched.conditions.purpose, purpose)
+    assert.deepEqual(switched.brief, original.brief)
+    assert.equal(switched.studio.imageId, original.studio.imageId)
+    assert.deepEqual(switched.lab.history.slice(-original.lab.history.length), original.lab.history)
+    assert.equal(switched.completedSteps.includes('lab'), false)
+    await visit('board')
+    assert.ok(await findText('현재 의뢰에서 완료한 통제 실험이 없습니다'))
+    await visit('recommendation')
+    await action('generate')
+    assert.ok(await page(purpose => document.querySelector('.look-grid').innerText.includes(purpose), purpose))
+    await fill('[data-path="review.decisionReason"]', '추천의 요소를 현재 의뢰에 맞게 검토했다.')
+    await visit('lab')
+    await bind('lab.changedDetail', changed)
+    await bind('lab.maintainedDetail', '겉옷')
+    await bind('lab.expectedEffect', 'B가 적합')
+    await bind('lab.observation', purpose + ' 실험에서 확인한 결과')
+    await action('save-lab')
+    assert.equal((await stored()).lab.history[0].a.purpose, purpose)
+    await visit('studio')
+    await until(() => query('#outfits img[src^="blob:"]'), '시나리오 변경 후 재설계 이미지')
+    await action('save-studio')
+    await visit('review')
+    await action('save-review')
+    await visit('board')
+    assert.ok(await findText(purpose + ' 실험에서 확인한 결과'))
+    assert.equal(await query('#board-checklist'), false)
+    await page(() => { window.print = () => { window.qaScenarioPrint = true }; window.qaScenarioPrint = false })
+    await action('print')
+    await until(() => query('.print-options-dialog[open]'), '시나리오 PDF 인쇄 옵션')
+    await click('.print-options-dialog button[value="print"]')
+    await until(() => page(() => window.qaScenarioPrint), '시나리오 PDF 렌더링')
+    assert.ok(await page(purpose => document.querySelector('.fit-print-root').textContent.includes(purpose), purpose))
+    const rendered = await call('Page.printToPDF', { preferCSSPageSize: true, printBackground: true })
+    const bytes = Buffer.from(rendered.data, 'base64')
+    assert.match(bytes.toString('latin1'), /\/MediaBox\s*\[0 0 84[0-9](?:\.\d+)? 59[0-9](?:\.\d+)?\]/)
+    if (process.env.QA_SCREENSHOTS) await writeFile(join(process.env.QA_SCREENSHOTS, 'fit-' + scenario + '.pdf'), bytes)
+    await page(() => window.dispatchEvent(new Event('afterprint')))
+  }
+  await visit('brief')
+  await action('select-scenario:presentation')
+  await visit('board')
+  assert.ok(await findText('현재 의뢰에서 완료한 통제 실험이 없습니다'))
+  assert.equal((await stored()).lab.history.length, original.lab.history.length + 2)
+  console.log('통과 · 시나리오 변경 취소, 01 → 02 → 03 → 01, 새로고침, 실험·이미지 보존과 A4 PDF')
   const learningData = await page(() => localStorage.getItem('todaysFitProjects.v1'))
   await visit('home')
   demoOrigin = new URL(site).origin
@@ -645,7 +808,7 @@ try {
   await until(() => query('main img[src^="blob:"]'), '가상 첫 코디 도식')
   await action('save-first-fit')
   await visit('recommendation')
-  assert.ok(await query('[data-path="conditions.purpose"][value="학교 작품전 발표"]:checked'))
+  assert.ok(await findText('디자인 의뢰 · 학교 작품전 발표'))
   assert.ok(await query('[data-path="conditions.weather"][value="선선한 날"]:checked'))
   assert.equal(await query('.look'), false)
   await action('generate')
@@ -927,6 +1090,8 @@ try {
     await pane('assessment')
     await until(rubricReady, '다른 학급의 평가 기준')
     assert.equal(await rubricTotal(), '16')
+    if (process.env.QA_SCREENSHOTS) for (const width of [1440, 390])
+      await captureMasked('class-rubric', width, '.card:has([data-lms-form="rubric"])')
     await fill('select[name="classId"]', classId)
     await until(async () => (await get(rubricField('label0'))) === courseCriteria, '평가 메뉴에서 학급 전환 시 개별 루브릭 복원')
     assert.equal(await rubricTotal(), '17')
@@ -1014,20 +1179,22 @@ try {
     await call('Fetch.enable', { patterns: [{ urlPattern: '*fit-lms?action=session' }] })
     await click('#student-login-form [type="submit"]')
     await until(() => query('#lms-session-retry'), 'Firebase 인증 후 학교 서버 응답 실패 표시')
-    assert.equal(await query('[data-path="brief.impression"]'), false)
+    assert.equal(await query('[data-multi-path="brief.impression"]'), false)
     assert.ok(await findText('테스트 중 일시적인 학습 서버 연결 오류'))
     await call('Fetch.disable')
     const unexpected = errors.splice(beforeTemporaryFailure).filter(error => !/503.*fit-lms\?action=session/u.test(error))
     errors.push(...unexpected)
     await click('#lms-session-retry')
-    await until(() => query('[data-path="brief.impression"]'), '학생 화면 로드')
+    await until(() => query('[data-multi-path="brief.impression"]'), '학생 화면 로드')
+    await action('select-scenario:interview')
     const evidence = '작품을 들고 이동하며 발표용 재킷을 유지합니다.'
-    await bind('brief.impression', evidence)
+    await page(() => { document.querySelector('[data-choice-other="brief.impression"]').closest('details').open = true })
+    await fill('[data-choice-other="brief.impression"]', evidence)
     await until(() => page(() => document.querySelector('#cloud-message').textContent.includes('모든 변경사항이 저장되었습니다')), '서버 자동 저장 확인')
     const network = { latency: 0, downloadThroughput: -1, uploadThroughput: -1 }
     await call('Network.emulateNetworkConditions', { ...network, offline: true })
     await until(() => page(() => !navigator.onLine), '브라우저 오프라인 전환')
-    await bind('brief.movement', '연결 복구 후 저장할 이동 조건')
+    await click('[data-path="brief.movement"][value="보폭과 하의 길이"]')
     await until(() => page(() => document.querySelector('#cloud-message').textContent.includes('인터넷 연결이 끊어졌습니다')), '오프라인 저장 대기 표시')
     await call('Network.emulateNetworkConditions', { ...network, offline: false })
     await until(() => page(() => document.querySelector('#cloud-message').textContent.includes('모든 변경사항이 저장되었습니다')), '네트워크 복구와 재저장')
@@ -1044,9 +1211,12 @@ try {
     await until(() => query('[data-lms-action="pane"]:not(:disabled)'), '교사 대시보드 재접속')
     if (await get('select[name="classId"]') !== classId) await fill('select[name="classId"]', classId)
     await until(() => query('[data-lms-action="record"]:not(:disabled)'), '학생 과정 조회 버튼')
+    if (process.env.QA_SCREENSHOTS) for (const width of [1440, 390])
+      await captureMasked('teacher-dashboard', width, 'main', [code, pin])
     await press('record')
     await until(() => findText(evidence), '교사 화면에서 학생 저장값 조회')
-    assert.ok(await findText('연결 복구 후 저장할 이동 조건'))
+    assert.ok(await findText('패션기업 현장실습 면접'))
+    assert.ok(await findText('보폭과 하의 길이'))
     await click('[data-lms-action="stage"][data-value="first-fit"]')
     await until(() => findText('학생 브라우저에 보관된 이미지입니다'), '교사에게 로컬 이미지 별도 제출 안내')
     assert.equal(await query('.asset-download'), false)
@@ -1066,6 +1236,8 @@ try {
     await fill('#student-login-form [name="pin"]', pin)
     await click('#student-login-form [type="submit"]')
     await until(() => page(() => document.querySelector('#lms-feedback').textContent.includes('(1)')), '미확인 피드백 수 표시')
+    await visit('brief')
+    assert.ok(await query('[data-action="select-scenario:interview"][aria-pressed="true"]'))
     await visit('first-fit')
     await until(() => query('.asset-download[href^="blob:"]'), '재로그인 후 학생 브라우저 이미지 복원')
     await click('#lms-feedback')
@@ -1141,6 +1313,9 @@ try {
     }
     await becomeQaTeacher()
     await openQaAssessment()
+    if (process.env.QA_SCREENSHOTS) for (const width of [1440, 390]) {
+      await captureMasked('student-assessment', width, '[data-assessment-selection]', [code, pin])
+    }
     await fillQaAssessment(1)
     await submitForm('assessment')
     await until(() => findText('제출 버전 1 · 평가 초안'), '개별 평가 초안 저장')
@@ -1183,7 +1358,8 @@ try {
     await until(() => page(() => !window.qaBeforeAssessmentReload), '평가 후 페이지 새로고침')
     await until(completedFeedback, '새로고침 후 재제출 및 평가 상태 유지')
     await visit('brief')
-    assert.ok(await query('[data-path="brief.impression"]:disabled'))
+    assert.ok(await query('[data-multi-path="brief.impression"]:disabled'))
+    assert.equal(await page(() => [...document.querySelectorAll('.scenario-card')].every(button => button.disabled)), true)
     assert.ok(await findText('평가 완료'))
     await visit('board')
     assert.equal(await query('[data-action="final-submit"]'), false)

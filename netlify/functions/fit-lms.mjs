@@ -50,7 +50,7 @@ async function readData(request) {
   } catch { throw new HttpError(400, '올바른 요청을 보내 주세요.') }
 }
 
-export function createHandler(getServices = services) {
+export function createHandler(getServices = services, { preview = false } = {}) {
   return async (request, context) => {
     if (request.method !== 'POST') return json({ error: '지원하지 않는 요청입니다.' }, 405)
     const url = new URL(request.url)
@@ -60,6 +60,7 @@ export function createHandler(getServices = services) {
     try {
       const authorization = request.headers.get('authorization')
       if (action !== 'login' && !authorization?.match(/^Bearer \S+$/i)) throw new HttpError(401, '로그인이 필요합니다.')
+      if (preview) throw new HttpError(403, '배포 미리보기에서는 학교 학습 서버에 연결할 수 없습니다.')
       const deps = getServices()
       if (action === 'login') return json(await loginStudent(deps, await readData(request), context?.ip))
       const actor = await identify(deps, authorization)
@@ -108,4 +109,6 @@ export function createHandler(getServices = services) {
   }
 }
 
-export default createHandler()
+export default createHandler(services, {
+  preview: typeof __DEPLOY_PREVIEW__ !== 'undefined' && __DEPLOY_PREVIEW__,
+})

@@ -5,6 +5,7 @@ import { printPortfolio } from '../printPortfolio.js'
 import { feedbackForVersions, submissionLabel, versionComparison } from './versionComparison.js'
 import { feedbackStatus } from './feedbackStatus.js'
 import { canAssessSubmission, rubricFromAssessment, rubricPointTotal } from './assessment.js'
+import { scenarioForProject } from '../scenarios.js'
 
 export { csvText } from './csvExport.js'
 
@@ -25,15 +26,17 @@ const option = (name, title, values, active) => label(title, select(values, acti
 const check = (name, title, value = false) => `<label class="check"><input type="checkbox" name="${name}"${value ? ' checked' : ''}>${title}</label>`
 
 export function loginPanel({ state, teacher = false, retry = false } = {}) {
-  const disabled = ['unconfigured', 'loading'].includes(state) ? ' disabled' : ''
-  const info = state === 'unconfigured' ? 'Firebase 웹 설정과 학교 학습 서버가 필요합니다. 공개 데모는 홈에서 바로 체험할 수 있습니다.'
+  const preview = state === 'preview'
+  const disabled = preview || ['unconfigured', 'loading'].includes(state) ? ' disabled' : ''
+  const info = preview ? '배포 미리보기에서는 학교 계정으로 로그인할 수 없습니다. 예시 데모에서 학습 흐름을 확인하세요.'
+    : state === 'unconfigured' ? 'Firebase 웹 설정과 학교 학습 서버가 필요합니다. 공개 데모는 홈에서 바로 체험할 수 있습니다.'
     : state === 'loading' ? '로그인 환경을 확인하고 있습니다.'
       : teacher ? '오늘의 핏 교사로 승인된 Google 계정을 사용하세요.' : '담당 교사가 발급한 학습자 코드와 12자리 PIN을 입력하세요.'
   return card(teacher ? 'TEACHER LOGIN · 교사 로그인' : 'STUDENT LOGIN · 학생 로그인', `<p class="notice">${info}</p>
     ${teacher ? `<button id="teacher-login-panel" class="button primary" type="button"${disabled}>Google 계정으로 로그인</button>` :
       `<form id="student-login-form">
-      ${label('학습자 코드', '<input name="code" placeholder="FIT-XXXX" autocomplete="username" autocapitalize="characters" maxlength="32" required>')}
-      ${label('개인 인증 PIN', '<input name="pin" type="password" inputmode="numeric" autocomplete="current-password" pattern="[0-9]{12}" maxlength="12" required>')}
+      ${label('학습자 코드', `<input name="code" placeholder="FIT-XXXX" autocomplete="username" autocapitalize="characters" maxlength="32" required${preview ? ' disabled' : ''}>`)}
+      ${label('개인 인증 PIN', `<input name="pin" type="password" inputmode="numeric" autocomplete="current-password" pattern="[0-9]{12}" maxlength="12" required${preview ? ' disabled' : ''}>`)}
       <button class="button primary" type="submit"${disabled}>학생 로그인</button>
       </form>`}
     <p id="lms-login-error" class="lms-error" role="alert"></p>
@@ -241,7 +244,7 @@ function wireVersionComparison(root) {
 function stageView(detail, stage, comparison) {
   const { draft, stageData } = detail
   switch (stage) {
-    case 'brief': return card('의뢰 조건 분석', list(draft.brief, briefFields))
+    case 'brief': return card('의뢰 조건 분석', `<p class="notice"><strong>디자인 의뢰</strong> · ${escape(scenarioForProject(draft).korean)}</p>` + list(draft.brief, briefFields))
     case 'first-fit': return card('최초 코디와 사전 예측', firstFit(draft))
     case 'recommendation':
       return card('입력 조건과 시스템 추천', list(stageData.recommendation?.recommendedConditions ?? draft.conditions, {
@@ -352,9 +355,10 @@ export function mountTeacher(root, { api, image, notice }) {
     else if (!detail) editor = '<p>평가할 프로젝트를 선택하세요.</p>'
     else if (!detail.versions.length) editor = '<p>아직 제출된 프로젝트가 없습니다. 제출 후 개별 평가를 할 수 있습니다.</p>'
     else {
-      const { version, assessment: saved } = assessmentSelection ?? {}
+      const { version, assessment: saved, submission } = assessmentSelection ?? {}
       editor = option('assessment-version', '제출 버전', [['', '제출 버전 선택'], ...detail.versions.map(item =>
         [String(item.version), submissionLabel(item)])], version == null ? '' : String(version))
+      if (submission?.draft) editor += `<details><summary>제출 버전 ${version} 학습 기록 · ${escape(scenarioForProject(submission.draft).korean)}</summary>${teacherEvidence(submission.draft)}</details>`
       if (version && version !== detail.project.submissionVersion) {
         editor += `<p>이전 제출 버전의 공개 평가입니다. 최신 제출 버전을 선택하면 평가를 작성할 수 있습니다.</p>${assessmentView(saved)}`
       } else if (!canAssessSubmission(detail.project)) {
@@ -435,8 +439,11 @@ export function mountTeacher(root, { api, image, notice }) {
   async function selectAssessmentVersion(version) {
     assessmentSelection = null
     if (!detail?.versions.some(entry => entry.version === version)) return
-    const { assessment } = await api('assessments.get', { ...byProject(), submissionVersion: version })
-    assessmentSelection = { version, assessment }
+    const [{ assessment }, submission] = await Promise.all([
+      api('assessments.get', { ...byProject(), submissionVersion: version }),
+      api('projects.version', { ...byProject(), version: String(version) }),
+    ])
+    assessmentSelection = { version, assessment, submission }
   }
   async function openAssessmentProject(projectId) {
     detail = null
@@ -476,7 +483,7 @@ export function mountTeacher(root, { api, image, notice }) {
           submissionVersion: compare?.version ?? detail.project.submissionVersion,
           submittedAt: compare?.submittedAt ?? detail.project.submittedAt, status: detail.project.status,
           assessment: detail.assessment?.published === true ? detail.assessment : null, feedback: detail.feedback,
-          recommendations: detail.stageData?.recommendation?.recommendations,
+          recommendations: compare?.draft ? undefined : detail.stageData?.recommendation?.recommendations,
         },
         hydrate: image,
       })

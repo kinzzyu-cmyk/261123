@@ -18,7 +18,10 @@ const result = await build({
   target: 'node24',
   external: sdk,
   // Shared view helpers include a Vite-only asset URL.
-  define: { 'import.meta.env.BASE_URL': '"/"' },
+  define: {
+    'import.meta.env.BASE_URL': '"/"',
+    __DEPLOY_PREVIEW__: JSON.stringify(process.env.CONTEXT === 'deploy-preview'),
+  },
   metafile: true,
   write: false,
 })

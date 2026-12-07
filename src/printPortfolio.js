@@ -5,6 +5,7 @@ import {
   palette, peerFields, slots, studioFields,
 } from './fitViews.js'
 import { assessmentMetrics, assessmentScore, formatKst, safeFilenamePart } from './lms/csvExport.js'
+import { scenarioForProject } from './scenarios.js'
 
 const reviewFields = {
   decision: '시스템 추천에 대한 학생의 판단', decisionReason: '판단의 근거', consideredCondition: '고려한 조건',
@@ -99,6 +100,7 @@ function studentItems(project, look) {
 }
 
 function portfolioPage(project, context, fullWidthRedesign) {
+  const scenario = scenarioForProject(project)
   const look = context.recommendations?.[project.studio?.selectedLook ?? 0] ?? recommendationBase(project)
   const items = studentItems(project, look)
   const replacedWorks = Object.values(project.studio?.replacements ?? {}).map(id => project.studio.works.find(work => work.id === id)).filter(Boolean)
@@ -127,7 +129,8 @@ function portfolioPage(project, context, fullWidthRedesign) {
       ...redesignNoteRows('기대 효과', '기대 효과 및 의뢰 조건과의 연결', project.studio?.clientConnection),
     ])}</div>` : ''
   return `<article class="print-page print-page--portfolio">
-    <header class="print-title"><div><p>TODAY'S FIT</p><h1>오늘의 핏, 내가 고쳐 입는 의복</h1><h2>DESIGN PORTFOLIO · 개인 스타일 제안 보드</h2></div></header>
+    <header class="print-title"><div><p>TODAY'S FIT</p><h1>오늘의 핏, 내가 고쳐 입는 의복</h1><h2>DESIGN PORTFOLIO · 개인 스타일 제안 보드</h2></div>
+      <div><p>디자인 의뢰 시나리오</p><strong>${escape(scenario.korean)}</strong><br>${escape(scenario.english)}</div></header>
     ${facts(meta, { ...identityLabels, version: '제출 버전', submittedAt: '제출 일시', status: '현재 프로젝트 상태' })}
     <div class="print-design-compare">
       ${section('SYSTEM RECOMMENDATION', '시스템 추천 · 수정 전', before, 'print-design-card')}

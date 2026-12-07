@@ -1,5 +1,6 @@
 import { recommendLooks } from './recommendation.js'
 import { interpretationKeys, isControlledExperiment, labEvidence, observationKeys, readLabSnapshot } from './fitLab.js'
+import { scenarioForProject } from './scenarios.js'
 import {
   briefFields, card, comparisonTable, conditionLabels, conditionsForDisplay, display, escape,
   hemComparison, imageSlot, labFields, list, lookSketch, modifiedLook, palette, peerFields, slots, studioFields,
@@ -38,7 +39,7 @@ export function finalBoardGaps(project) {
     ['brief', '학습자 코드 또는 별명과 의뢰 분석', completedSteps.includes('brief') && filled(brief, briefFields) && [project.learner.code, project.learner.alias].some(hasText)],
     ['first-fit', '첫 코디의 품목·실루엣·선택 이유와 사전 예측', completedSteps.includes('first-fit') && filled(first, firstDesignFields)],
     ['recommendation', '입력 조건을 반영한 추천 결과', project.recommendationGenerated],
-    ['lab', '걷는 시간만 다르게 설정한 A/B 관찰 기록', saved && isControlledExperiment(comparison) && filled(notes, labFields)],
+    ['lab', '걷는 시간만 다르게 설정한 A/B 관찰 기록', completedSteps.includes('lab') && saved && isControlledExperiment(comparison) && filled(notes, labFields)],
     ['studio', '자작 의상 배치, 수정 근거 및 수정 후 도식', completedSteps.includes('studio') &&
       Boolean(studio.imageId) && Boolean(base && modifiedLook(project, base).works.length) && filled(studio, studioFields)],
     ['review', '추천에 대한 판단, 동료 피드백과 반영 이유, 최종 성찰', completedSteps.includes('review') &&
@@ -51,9 +52,9 @@ export function presentationOutline(project) {
   const { brief, studio, review } = project
   return [
     ['0–15초 · 의뢰 조건', brief.designProblem || brief.impression],
-    ['15–30초 · 비교 관찰', saved ? notes.observation : ''],
+    ['15–30초 · 비교 관찰', saved && project.completedSteps.includes('lab') ? notes.observation : ''],
     ['30–45초 · 수정 선택과 근거', studio.replaceReason || review.decisionReason],
-    ['45–60초 · 실제로 확인할 점', review.needsTest || (saved ? notes.needsTest : '')],
+    ['45–60초 · 실제로 확인할 점', review.needsTest || (saved && project.completedSteps.includes('lab') ? notes.needsTest : '')],
   ]
 }
 
@@ -99,15 +100,18 @@ export function styleBoard(project, { demo = false } = {}) {
   const base = recommendationBase(project)
   const [before, after] = outfitColumns(project, base)
   const evidence = labEvidence(project)
+  const completedExperiment = evidence.saved && project.completedSteps.includes('lab') && isControlledExperiment(evidence.comparison)
+  const scenario = scenarioForProject(project)
   return `<article id="style-board" class="style-board" aria-label="개인 스타일 제안 보드">
     <header class="board-head"><div><p class="eyebrow">TODAY'S FIT · 개인 스타일 제안 보드</p><h2>오늘의 핏, 내가 고쳐 입는 의복</h2>
     ${demo ? '<p class="board-demo-label">발표용 가상 데모 데이터 · 실제 학생 기록 아님</p>' : ''}</div><p class="board-owner"><span>학습자</span> <strong>${display(project.learner.code || project.learner.alias)}</strong></p></header>
     <div class="board-grid">
       <div class="board-column--before">${before}${card('디자인 수정 이유', list(project.studio, studioFields) + list(project.review, reviewFields))}</div>
       <div class="board-column--after">${after}${card('동료 피드백과 최종 성찰', list(project.review, { ...peerFields, finalReflection: '최종 성찰' }))}</div>
-      <div class="board-column--brief">${card('의뢰인의 요구', list(project.brief, briefFields))}${card('최초 디자인 구상', firstFit(project))}</div>
+      <div class="board-column--brief">${card('최종 디자인 의뢰', `<p class="eyebrow">${scenario.english}</p><h3>${scenario.korean}</h3><p>${scenario.question}</p><p class="scenario-keywords">${scenario.requirements.join(' · ')}</p>`)}${card('의뢰인의 요구', list(project.brief, briefFields))}${card('최초 디자인 구상', firstFit(project))}</div>
       <div class="board-column--evidence">${card('추천 입력 데이터', project.recommendationGenerated ? list(conditionsForDisplay(project.recommendedConditions ?? project.conditions), conditionLabels) : '<p class="muted">추천 생성 전</p>')}
-      ${card('A/B 비교 실험', comparisonEvidence(project, evidence) + list(evidence.notes, labFields))}</div>
+      ${card('A/B 비교 실험', completedExperiment ? comparisonEvidence(project, evidence) + list(evidence.notes, labFields)
+        : '<p class="muted">현재 의뢰에서 완료한 통제 실험이 없습니다. 이전 실험은 FIT LAB 이력에 보관됩니다.</p>')}</div>
     </div></article>`
 }
 

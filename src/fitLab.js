@@ -1,26 +1,31 @@
 import { DEFAULT_CONDITIONS, RECOMMENDATION_RULE_VERSION, compareLook, normalizeConditions } from './recommendation.js'
-
-const defaultB = Object.freeze({ ...DEFAULT_CONDITIONS, walkMinutes: 60 })
+import { scenarioForConditions, scenarioForProject } from './scenarios.js'
 
 export const observationKeys = ['observation', 'changedDetail', 'maintainedDetail']
 export const interpretationKeys = ['interpretation', 'expectedEffect', 'needsTest']
 
-export function defaultLabConditions() {
-  return { a: { ...DEFAULT_CONDITIONS }, b: { ...defaultB } }
+export function defaultLabConditions(base = DEFAULT_CONDITIONS) {
+  const common = normalizeConditions(base)
+  return { a: { ...common, walkMinutes: 10 }, b: { ...common, walkMinutes: 60 } }
 }
 
 export function labConditions(lab) {
   const a = normalizeConditions({ ...DEFAULT_CONDITIONS, ...lab.a })
-  const b = normalizeConditions({ ...defaultB, ...lab.b })
+  const b = normalizeConditions({ ...a, ...lab.b })
   if (lab.unlocked) return { a, b }
   return {
-    a: { ...DEFAULT_CONDITIONS, walkMinutes: a.walkMinutes },
-    b: { ...DEFAULT_CONDITIONS, walkMinutes: b.walkMinutes },
+    a,
+    b: { ...a, walkMinutes: b.walkMinutes },
   }
 }
 
 export function isControlledExperiment(comparison) {
   return comparison.controlled && comparison.walkChanged
+}
+
+export function matchesLabScenario(project, { a, b }) {
+  const scenario = scenarioForProject(project)
+  return [a, b].every(conditions => scenarioForConditions(conditions) === scenario)
 }
 
 export function labDraft(project) {
@@ -51,7 +56,7 @@ export function readLabSnapshot(record) {
 }
 
 export function labEvidence(project) {
-  const records = project.lab.history ?? []
+  const records = (project.lab.history ?? []).filter(record => matchesLabScenario(project, record))
   for (const [index, record] of records.entries()) {
     const evidence = readLabSnapshot(record)
     if (isControlledExperiment(evidence.comparison)) return { ...evidence, saved: true, olderControlled: index > 0 }

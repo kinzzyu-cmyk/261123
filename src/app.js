@@ -1,12 +1,13 @@
 import './fit.css'
 import { CONDITION_OPTIONS, LONG_WALK_MINUTES, recommendLooks } from './recommendation.js'
-import { defaultLabConditions, isControlledExperiment, labConditions, labDraft, observationKeys, interpretationKeys, saveLabSnapshot } from './fitLab.js'
+import { defaultLabConditions, isControlledExperiment, labConditions, labDraft, matchesLabScenario, saveLabSnapshot } from './fitLab.js'
 import { WorkspaceConflict, archiveActive, createId, createProject, getImage, imageSignatureMatches, loadWorkspace, putImage, resetActive, saveWorkspace, validateImage } from './projectStore.js'
 import { createDemoSession, demoHints } from './demo.js'
 import {
   briefFields, button, card, comparisonTable, conditionLabels, display, escape, headings, hemComparison,
-  home, imageSlot, labFields, label, list, lookCard, palette, peerFields, pick, routes, rubric, select, slots, studioFields,
+  home, imageSlot, labFields, label, list, lookCard, palette, peerFields, pick, routes, rubric, select, sketch, slots, studioFields,
 } from './fitViews.js'
+import { SCENARIOS, scenarioById, scenarioConditions, scenarioForProject } from './scenarios.js'
 import { finalBoardGaps, firstDesignFields, historyView, outfitComparison, presentationOutline, recommendationBase, styleBoard, teacherEvidence } from './portfolio.js'
 import { createDraftSaver } from './lms/draftSaver.js'
 import { isLocalImage } from './lms/imageRefs.js'
@@ -34,7 +35,7 @@ let toastTimer
 const assetUrls = new Map()
 let accountRole = __FIREBASE_ACCESS_ENABLED__ ? 'pending' : 'local'
 let lms, session, detail, saver
-let lmsState = __FIREBASE_ACCESS_ENABLED__ ? 'loading' : 'unconfigured'
+let lmsState = __DEPLOY_PREVIEW__ ? 'preview' : __FIREBASE_ACCESS_ENABLED__ ? 'loading' : 'unconfigured'
 let saveState = 'idle'
 let lastSaved = ''
 let loginError = ''
@@ -61,6 +62,54 @@ const projectStatusGuidance = {
   completed: '디자인 프로젝트의 평가가 완료되었습니다. 선생님의 피드백과 공개된 평가 결과를 확인해 주세요.',
 }
 
+const requirementOptions = ['전문성', '신뢰감', '활동성', '심미성', '편안함', '개성', '실용성', '단정함', '보온성', '통기성']
+const constraintOptions = ['작품·포트폴리오 운반', '대중교통 이동', '장시간 걷기', '발표 동작', '날씨 변화', '수납 필요', '구김 관리']
+const garmentOptions = {
+  top: ['기본 셔츠', '칼라 셔츠', '니트 톱', '블라우스', '슬리브리스', '없음'],
+  bottom: ['스트레이트 슬랙스', '와이드 팬츠', '테이퍼드 팬츠', '미디 스커트', '롱 스커트', '없음'],
+  outer: ['테일러드 재킷', '카디건', '블루종', '트렌치코트', '베스트', '없음'],
+  shoes: ['로퍼', '플랫 슈즈', '스니커즈', '앵클부츠', '더비 슈즈'],
+  accessory: ['포트폴리오 백', '토트백', '크로스 백', '백팩', '브로치', '없음'],
+}
+const silhouetteOptions = ['H라인', 'A라인', 'X라인', 'I라인', '오버사이즈']
+const priorityOptions = ['전문적인 인상', '움직임의 편안함', '전공자로서의 개성', '날씨 대응', '수납과 실용성']
+const labElementOptions = ['상의', '하의', '겉옷', '신발', '액세서리', '실루엣', '주조색', '강조색']
+
+const tokens = value => String(value ?? '').split(' · ').map(item => item.trim()).filter(Boolean)
+
+function choiceField(path, title, options, { multiple = false, maximum, other = false } = {}) {
+  const value = String(pick(current(), path) ?? '')
+  const selected = new Set(tokens(value))
+  const matched = multiple ? [...selected].every(option => options.includes(option)) : !value || options.includes(value)
+  const controls = options.map(option => {
+    const item = String(option)
+    const checked = matched && (multiple ? selected.has(item) : value === item)
+    const binding = multiple ? `data-multi-path="${path}"` : encodePath(path)
+    return `<label><input type="${multiple ? 'checkbox' : 'radio'}" name="choice-${escape(path)}" ${binding} value="${escape(item)}"${checked ? ' checked' : ''}><span>${escape(item)}</span></label>`
+  }).join('')
+  return `<fieldset class="choice-field"${maximum ? ` data-choice-limit="${maximum}"` : ''}><legend>${escape(title)}</legend>
+    ${maximum ? `<p>최대 ${maximum}개까지 선택할 수 있습니다.</p>` : ''}<div class="chips">${controls}</div>
+    ${other ? `<details${!matched ? ' open' : ''}><summary>기타 · 직접 입력</summary>
+      ${label(!matched ? '기존 기록 · 직접 입력' : '직접 입력 · 목록 선택을 대신합니다',
+      `<textarea data-choice-other="${path}" rows="2" maxlength="600">${!matched ? escape(value) : ''}</textarea>`)}</details>`
+      : value && !matched ? `<p class="legacy-answer"><strong>기존 기록</strong> ${escape(value)}</p>` : ''}</fieldset>`
+}
+
+function selectField(path, title, options, placeholder = '선택하세요') {
+  const value = String(pick(current(), path) ?? '')
+  const legacy = value && !options.includes(value) ? [[value, `기존 기록 · ${value}`]] : []
+  return label(title, select([['', placeholder], ...legacy, ...options], value, encodePath(path)))
+}
+
+function scenarioCards() {
+  const active = scenarioForProject(current())
+  return `<section class="scenario-picker" aria-labelledby="scenario-title"><div class="section-intro"><p class="eyebrow">CHOOSE YOUR BRIEF</p><h2 id="scenario-title">디자인 의뢰 시나리오</h2><p>카드 전체를 눌러 이번 프로젝트의 의뢰를 선택하세요.</p></div>
+    <div class="scenario-grid">${SCENARIOS.map(item => `<button type="button" class="scenario-card" data-action="select-scenario:${item.id}" aria-pressed="${item.id === active.id}">
+      <span class="scenario-image scenario-image--${item.id}" aria-hidden="true"><img src="${import.meta.env.BASE_URL}fit-editorial.jpg" alt=""></span>
+      <span class="scenario-copy"><span class="scenario-number">SCENARIO ${item.number}</span><strong>${item.english}</strong><b>${item.korean}</b><span>${item.situation}</span>
+      <small>${item.requirements.join(' · ')}</small></span><i aria-hidden="true">✓</i></button>`).join('')}</div></section>`
+}
+
 function field(path, title, type = 'text', placeholder = '') {
   const value = escape(pick(current(), path))
   const control = type === 'textarea'
@@ -76,7 +125,7 @@ function fields(group, schema, type = 'textarea') {
 function conditionFields(path, isLab = false) {
   const { lab } = current()
   const c = isLab ? labConditions(lab)[path.split('.').at(-1)] : pick(current(), path)
-  const entries = Object.entries(conditionLabels).filter(([key]) => !isLab || lab.unlocked || key === 'walkMinutes')
+  const entries = Object.entries(conditionLabels).filter(([key]) => isLab ? (lab.unlocked || key === 'walkMinutes') : key !== 'purpose')
   return entries.map(([key, title]) => {
     const value = c[key]
     const binding = `${path}.${key}`
@@ -91,27 +140,35 @@ function conditionFields(path, isLab = false) {
 }
 
 function briefPage() {
-  return headings('brief', '의뢰인의 두 요구를 읽다', '발표복의 단정한 인상을 유지하면서 오래 걷기 편하게 하려면, 무엇을 바꾸고 무엇을 유지해야 할까요?') +
-    `<div class="split brief-layout"><aside class="client"><p class="eyebrow">CLIENT BRIEF · 학교 작품전</p>
-    <blockquote>“무대에서 발표할 때는 단정하고 전문적인 인상을 주고 싶어요. 하지만 발표 전후로 작품을 들고 오래 이동해야 해서 편안한 옷도 필요해요. 어떻게 코디하면 좋을까요?”</blockquote>
-    <dl><dt>발표 인상</dt><dd>실루엣과 격식</dd><dt>이동 편의</dt><dd>보폭과 작품 운반</dd></dl></aside>
-    ${card('의뢰 조건 분석', `<p>발표 상황과 이동 상황을 따로 기록하고 두 요구가 충돌할 수 있는 지점을 찾으세요.</p>
+  const scenario = scenarioForProject(current())
+  return headings('brief', '의뢰를 선택하고 디자인 문제를 정의하다', scenario.question) + scenarioCards() +
+    `<div class="split brief-layout section-gap"><aside class="client"><p class="eyebrow">CLIENT BRIEF · ${scenario.english}</p>
+    <h2>${scenario.korean}</h2><blockquote>“${scenario.quote}”</blockquote>
+    <dl><dt>핵심 조건</dt><dd>${scenario.requirements.join(' · ')}</dd><dt>탐구 질문</dt><dd>${scenario.question}</dd></dl></aside>
+    ${card('의뢰 조건 분석', `<p>의뢰에 중요한 조건을 직접 선택하고, 해결할 디자인 문제를 한 문장으로 정리하세요.</p>
     <div class="field-grid">${fields('learner', { code: '학습자 코드', alias: '별명' }, 'text')}</div><p class="muted">${managed ? '담당 교사가 발급한 계정입니다.' : '실명 대신 코드 또는 별명을 사용하세요.'}</p>
-    <div class="editor">${fields('brief', briefFields)}</div>${button('의뢰 분석 저장', 'save-brief', 'primary')}`)}</div>`
+    <div class="editor">${choiceField('brief.impression', '핵심 요구 조건 · 복수 선택', requirementOptions, { multiple: true, maximum: 3, other: true })}
+    ${choiceField('brief.presentation', '가장 중요한 디자인 우선순위', priorityOptions)}
+    ${choiceField('brief.problem', '주요 제약 조건 · 복수 선택', constraintOptions, { multiple: true, other: true })}
+    ${choiceField('brief.movement', '우선 확인할 의복 요소', ['보폭과 하의 길이', '어깨·소매 여유량', '휴대 방식과 수납', '소재와 체온 조절', '전체 실루엣과 비례'])}
+    ${field('brief.designProblem', '내가 해결할 디자인 문제 · 한 줄', 'text', '예: 단정한 인상을 유지하면서 장시간 이동하기 편한 재킷을 설계한다.')}</div>
+    <p class="field-help">예시는 작성 방향만 보여 주며 답안으로 저장되지 않습니다.</p>${button('의뢰 분석 저장', 'save-brief', 'primary')}`)}</div>`
 }
 
 function firstPage() {
   const image = imageSlot(current().firstFit.imageId, '첫 코디 스케치')
   return headings('first-fit', '나의 첫 번째 코디', '조건을 바꾸기 전에 내 선택과 예상 근거를 남깁니다.') +
-    `<div class="split">${card('최초 디자인', `<p>착용하지 않는 품목에는 ‘없음’을 적으세요.</p><div class="field-grid">${fields('firstFit', { ...slots, silhouette: '예상 실루엣' }, 'text')}
+    `<div class="split">${card('최초 디자인', `<p>의복 구성과 실루엣을 선택한 뒤 디자인 우선순위를 정하세요.</p><div class="field-grid">${Object.entries(garmentOptions).map(([key, options]) => selectField(`firstFit.${key}`, slots[key], options)).join('')}
+    ${choiceField('firstFit.silhouette', '실루엣 및 핏', silhouetteOptions)}
     ${field('firstFit.mainColor', '주조색', 'color')}${field('firstFit.accentColor', '강조색', 'color')}</div>
-    ${field('firstFit.reason', '디자인 선택 이유', 'textarea')}
+    <div class="style-choice-cards" aria-label="선호 스타일 이미지 카드">${[['classic', '클래식'], ['smart', '스마트 컴포트'], ['creative', '크리에이티브']].map(([tone, name]) => `<article>${sketch(tone)}<strong>${name}</strong></article>`).join('')}</div>
+    ${choiceField('firstFit.reason', '디자인 우선순위', priorityOptions)}
     ${label('첫 코디 이미지 · 선택', '<input id="first-image" type="file" accept="image/jpeg,image/png,image/webp">')}
     <p class="muted">손그림, 패션 도식화 또는 CLO 이미지 · JPG, PNG, WebP · 최대 ${managed ? 3 : 5}MB</p>${image}
     ${image ? button('첨부 해제', 'remove-first-image', 'quiet') : ''}`)}
     ${card('사전 예측', `<p class="question">${predictionQuestion}</p>
     ${current().savedPrediction ? '<p class="muted">첫 저장 당시의 예측은 비교 실험과 최종 보드에 보존됩니다.</p>' : ''}
-    ${field('firstFit.prediction', '예상 변화', 'textarea')}${field('firstFit.predictionReason', '그렇게 예상한 이유', 'textarea')}
+    ${field('firstFit.prediction', '예상 변화 · 짧은 문장', 'text', '예: 하의 길이가 짧아질 것이다.')}${field('firstFit.predictionReason', '예측 근거 · 짧은 문장', 'text', '예: 보폭이 커져도 밑단이 신발에 걸리지 않아야 하기 때문이다.')}
     ${button('사전 예측 저장하기', 'save-first-fit', 'primary')}`, 'prediction')}</div>`
 }
 
@@ -121,12 +178,19 @@ function recommendationPage() {
     ? recommendLooks(p.recommendedConditions ?? p.conditions) : []
   return headings('recommendation', '조건에 맞는 세 가지 디자인 가설', '같은 입력에는 같은 결과를 내는 규칙 기반 추천입니다.') +
     `<details class="method"><summary>규칙 기반 추천과 학습 데이터 기반 AI의 차이</summary><p>이 도구는 교실에서 비교할 수 있도록 미리 작성한 ‘조건 → 의복 디테일’ 규칙을 적용합니다. 학습 데이터 기반 AI는 여러 사례에서 패턴을 학습해 새 입력의 결과를 추론합니다. 여기서는 생성형 AI나 실시간 이미지 분석을 사용하지 않습니다.</p></details>
-    ${canRecommend() ? card('착용 조건 입력', `<p class="notice">날씨는 수업용 예시입니다. 실제 기상 관측값을 조회하지 않습니다.</p>
+    ${canRecommend() ? card('착용 조건 입력', `<p><strong>디자인 의뢰</strong> · ${escape(scenarioForProject(p).korean)}</p><p class="notice">날씨는 수업용 예시입니다. 실제 기상 관측값을 조회하지 않습니다.</p>
     <div class="condition-editor">${conditionFields('conditions')}</div>
     ${button('나의 코디 추천 확인하기', 'generate', 'primary')}`) : gated}
     ${looks.length ? `<section class="section-gap" aria-label="추천 결과"><p class="notice">추천은 교육용 디자인 가설입니다. 실제 편안함은 소재와 동작, 착용자에 따라 달라지므로 직접 확인하세요.</p>
     <p id="conditions-dirty" class="notice" ${JSON.stringify(p.conditions) === JSON.stringify(p.recommendedConditions) ? 'hidden' : ''}>입력값이 달라졌습니다. 결과에는 마지막으로 추천을 생성한 조건이 적용되어 있습니다.</p>
-    <div class="look-grid">${looks.map((look, index) => lookCard(look, button('이 룩을 재설계 기준으로 선택', `use-look:${index}`))).join('')}</div></section>` : ''}`
+    <div class="look-grid">${looks.map((look, index) => lookCard(look, button('이 룩을 재설계 기준으로 선택', `use-look:${index}`))).join('')}</div>
+    ${card('추천 결과에 대한 나의 판단', `<p>추천을 그대로 따르기보다 유지할 점과 바꿀 점을 구분하세요.</p>
+      ${choiceField('review.decision', '추천 결과 동의 정도', [['수용', '동의함'], ['수정', '일부 동의함'], ['보류', '동의하지 않음']].map(([value]) => value))}
+      <p class="choice-caption">수용 = 동의함 · 수정 = 일부 동의함 · 보류 = 동의하지 않음</p>
+      ${choiceField('review.consideredCondition', '유지하고 싶은 요소 · 복수 선택', labElementOptions, { multiple: true })}
+      ${choiceField('review.modifiedDetail', '변경하고 싶은 요소 · 복수 선택', labElementOptions, { multiple: true })}
+      ${field('review.decisionReason', '동의하거나 변경하려는 이유 · 한 줄', 'text', '예: 겉옷은 단정하지만 신발은 장시간 이동에 맞게 바꾸고 싶다.')}
+      ${button('추천 판단 저장', 'save-recommendation-response', 'primary')}`, 'recommendation-response')}</section>` : ''}`
 }
 
 function labResults() {
@@ -150,9 +214,9 @@ function labPage() {
   const { lab } = project
   const prediction = project.savedPrediction ?? project.firstFit
   const commonLabels = Object.fromEntries(Object.entries(conditionLabels).filter(([key]) => key !== 'walkMinutes'))
-  const noteLabels = keys => Object.fromEntries(keys.map(key => [key, labFields[key]]))
   return headings('lab', 'A/B 조건 비교 실험실', '같은 순번의 룩을 비교하면서 달라진 디테일과 유지된 디테일을 찾아보세요.') +
     (canRecommend() ? `<div class="lab-tools card">
+      ${label('실험 변수', '<select aria-label="실험 변수"><option>걷는 시간</option></select>')}
       ${label('비교할 동일 룩', select(lookChoices, lab.selectedLook, encodePath('lab.selectedLook')))}
       ${button('기본 실험 10분 / 60분', 'reset-lab', 'primary')}
       ${button('조건 A를 B로 복제', 'copy-a')}
@@ -164,8 +228,14 @@ function labPage() {
       <section id="lab-results" class="section-gap">${labResults()}</section>
       <p class="muted section-gap">조건이나 룩을 바꿨다면 기존 메모와 지금 비교한 결과가 맞는지 확인한 뒤 저장하세요.</p>
       <div class="split section-gap">
-        ${card('학생의 실제 관찰', `<p>화면에서 확인한 결과를 기록하세요.</p>${fields('lab', noteLabels(observationKeys))}`)}
-        ${card('학생의 개인 해석', `<p>관찰한 차이가 왜 생겼는지 해석하고, 실제 착용으로 확인할 점을 적으세요.</p>${fields('lab', noteLabels(interpretationKeys))}`)}
+        ${card('학생의 실제 관찰', `<p>화면에 실제로 표시된 요소만 선택하세요.</p>
+          ${choiceField('lab.changedDetail', '변화한 요소 · 복수 선택', [...labElementOptions, '변화 없음'], { multiple: true })}
+          ${choiceField('lab.maintainedDetail', '유지된 요소 · 복수 선택', labElementOptions, { multiple: true })}
+          ${field('lab.observation', '관찰한 핵심 변화 · 한 줄', 'text', '예: B에서 하의 길이와 신발이 바뀌고 겉옷은 유지되었다.')}`)}
+        ${card('학생의 개인 해석', `<p>어느 결과가 더 적합한지 판단하고 그 근거를 설명하세요.</p>
+          ${choiceField('lab.expectedEffect', '의뢰에 더 적합한 결과', ['A가 적합', 'B가 적합', '판단 보류'])}
+          ${field('lab.interpretation', '실험 결과 해석 · 한 줄', 'text', '예: 이동 시간이 길어지면 밑단 간섭을 줄이는 선택이 중요해진다.')}
+          ${field('lab.needsTest', '실제 착용으로 확인할 점 · 한 줄', 'text', '예: 계단에서 밑단이 신발에 닿는지 확인한다.')}`)}
       </div>
       <div class="actions section-gap">${button('비교 기록 저장', 'save-lab', 'primary')}</div>
       ${card('비교 이력 다시 보기', historyView(lab.history), 'section-gap')}` : gated)
@@ -223,10 +293,17 @@ function studioPage() {
     <div class="actions">${button('선택한 품목 교체', 'replace', 'primary')}${button('선택 품목 복원', 'restore-slot', 'quiet')}</div>
     <p class="muted">원피스는 상의 카드에 배치할 수 있습니다. 하의 카드는 그대로 남으며 레이어링 판단은 학생이 기록합니다.</p></div>`}
     <div id="outfits">${outfitComparison(p, base)}</div></section>
-    ${card('재설계 기록', `<div class="field-grid">${fields('studio', studioFields)}
+    ${card('재설계 기록', `<p>전공 용어를 선택하고, 의뢰와 연결되는 핵심 근거만 짧게 작성하세요.</p><div class="field-grid">
+    ${choiceField('studio.replacedItem', '재설계한 의복 종류', Object.values(slots))}
+    ${choiceField('studio.maintainedReason', '유지한 추천 품목 · 복수 선택', Object.values(slots), { multiple: true })}
+    ${choiceField('studio.silhouetteChange', '실루엣', silhouetteOptions)}
+    ${choiceField('studio.colorChange', '배색', ['뉴트럴', '모노톤', '유사색', '대비색', '포인트 컬러'])}
+    ${choiceField('studio.proportionChange', '디자인 변경 요소', ['어깨 여유량', '소매 여유량', '절개선', '포켓', '여밈', '의복 길이'], { multiple: true })}
+    ${field('studio.replaceReason', '교체·변경한 이유 · 한 줄', 'text', '예: 활동성을 높이기 위해 소매 여유량이 있는 재킷으로 교체했다.')}
+    ${field('studio.clientConnection', '의뢰 조건과 연결되는 최종 근거 · 한 줄', 'text', '예: 단정한 H라인은 유지하고 포켓을 더해 실용성을 높였다.')}
     ${field('studio.mainColor', '주조색', 'color')}${field('studio.accentColor', '강조색', 'color')}</div>
     <div id="studio-colors">${palette(p.studio.mainColor, p.studio.accentColor)}</div>
-    ${label('수정 후 도식화 이미지 · 선택', '<input id="redesign-image" type="file" accept="image/jpeg,image/png,image/webp">')}
+    ${label('수정 후 도식화 이미지 · 단계 완료에 필요', '<input id="redesign-image" type="file" accept="image/jpeg,image/png,image/webp">')}
     ${p.studio.imageId ? button('수정 후 이미지 첨부 해제', 'remove-redesign-image', 'quiet') : ''}
     ${button('재설계 기록 저장', 'save-studio', 'primary')}`, 'section-gap')}`
 }
@@ -234,11 +311,13 @@ function studioPage() {
 function reviewPage() {
   const decision = current().review.decision
   return headings('review', '검토하고, 설명하고, 성찰하다', '추천을 검토한 뒤 내가 선택한 근거를 작성하고 동료의 의견을 살펴보세요.') +
-    `<div class="split">${card('추천에 대한 나의 판단', `<fieldset><legend>판단 선택</legend><div class="chips">${['수용', '수정', '보류'].map(choice => `
-      <label><input type="radio" name="decision" data-path="review.decision" value="${choice}"${decision === choice ? ' checked' : ''}><span>추천을 ${choice}합니다</span></label>`).join('')}</div></fieldset>
-      ${field('review.decisionReason', '선택한 이유 · 필수', 'textarea')}
-      <div class="method"><h3>근거 설명 문장 틀</h3><p>나는 [조건]을 고려하여 [디테일]을 수정하였다. 이를 통해 [효과]를 기대한다. 하지만 [확인할 부분]은 실제 착용을 통해 추가로 확인할 필요가 있다.</p></div>
-      <div class="field-grid">${fields('review', { consideredCondition: '고려한 조건', modifiedDetail: '수정한 디테일', expectedEffect: '기대 효과', needsTest: '실제 착용으로 확인할 부분' }, 'text')}</div>`)}
+    `<div class="split">${card('추천에 대한 나의 판단', `<fieldset><legend>추천 결과의 수용·수정·거부</legend><div class="chips">${[['수용', '수용'], ['수정', '수정'], ['보류', '거부·보류']].map(([value, text]) => `
+      <label><input type="radio" name="decision" data-path="review.decision" value="${value}"${decision === value ? ' checked' : ''}><span>${text}</span></label>`).join('')}</div></fieldset>
+      ${choiceField('review.consideredCondition', '자기평가 체크리스트 · 유지할 요소', labElementOptions, { multiple: true })}
+      ${choiceField('review.expectedEffect', '디자인 목표 달성 정도', ['충분히 달성', '대체로 달성', '일부 달성', '추가 개선 필요'])}
+      ${choiceField('review.needsTest', '추가 개선이 필요한 요소 · 복수 선택', ['실루엣', '핏', '소재', '배색', '디테일', '활동성', 'TPO'], { multiple: true })}
+      ${field('review.decisionReason', '최종 판단 이유 · 한 줄', 'text', '예: 추천의 단정한 실루엣은 수용하고 신발은 활동성을 위해 수정했다.')}
+      <div class="method"><h3>근거 설명 문장 틀</h3><p>나는 [조건]을 고려하여 [디테일]을 수정하였다. 이를 통해 [효과]를 기대한다. 하지만 [확인할 부분]은 실제 착용을 통해 추가로 확인할 필요가 있다.</p></div>`)}
       ${card(demoMode ? '가상 동료 피드백' : '동료 피드백', `${fields('review', { peerGood: peerFields.peerGood, peerConsider: peerFields.peerConsider, peerQuestion: peerFields.peerQuestion })}
         ${label(peerFields.applyFeedback, select([['', '선택하세요'], '반영', '일부 반영', '미반영'], current().review.applyFeedback, encodePath('review.applyFeedback')))}
         ${field('review.feedbackReason', peerFields.feedbackReason, 'textarea')}`)}</div>
@@ -335,7 +414,8 @@ function invalidateBoard(project) {
 
 function updateProgress() {
   const p = current()
-  const completed = mainSteps.filter(id => p.completedSteps.includes(id) && (id !== 'board' || finalBoardGaps(p).length === 0)).length
+  const gaps = new Set(finalBoardGaps(p).map(([stage]) => stage))
+  const completed = mainSteps.filter(id => p.completedSteps.includes(id) && !gaps.has(id) && (id !== 'board' || !gaps.size)).length
   document.querySelector('#progress').value = completed
   document.querySelector('#percent').textContent = `${Math.round(completed / mainSteps.length * 100)}%`
 }
@@ -497,6 +577,8 @@ function setRoute() {
   }
   navigation.innerHTML = appRoutes.map(([id, name, title], i) => `<a href="#${id}"${id === route ? ' aria-current="page"' : ''}><small>${String(i + 1).padStart(2, '0')}</small><span>${name}<em>${title}</em></span></a>`).join('')
   const index = appRoutes.findIndex(([id]) => id === route)
+  const currentStep = document.querySelector('#current-step')
+  if (currentStep) currentStep.textContent = index >= 0 ? `${appRoutes[index][1]} · ${appRoutes[index][2]}` : 'TODAY’S FIT'
   const link = (step, title) => step ? `<a class="button" href="#${step[0]}">${title} <span>${step[2]}</span></a>` : ''
   document.querySelector('#steps').innerHTML = index < 0 ? '' : link(appRoutes[index - 1], '이전 단계') + link(appRoutes[index + 1], '다음 단계')
   content.dataset.route = route
@@ -522,7 +604,8 @@ function requireFields(project, paths, errors) {
   for (const [index, path] of paths.entries()) {
     if (String(pick(project, path) ?? '').trim()) continue
     message(errors[index] ?? '저장 전에 표시된 항목을 작성하세요.')
-    content.querySelector(`[data-path="${path}"]`)?.focus()
+    const control = content.querySelector(`[data-path="${path}"], [data-multi-path="${path}"]`)
+    control?.focus()
     return false
   }
   return true
@@ -539,7 +622,10 @@ function updateBound(element) {
     : element.type === 'range' || key === 'selectedLook' ? Number(element.value) : element.value
   if (parent[key] === value) return
   parent[key] = value
-  if (keys[0] !== 'lab' && !['studio.replacementSlot', 'studio.selectedWorkId'].includes(path)) invalidateBoard(p)
+  if (keys[0] !== 'lab' && !['studio.replacementSlot', 'studio.selectedWorkId'].includes(path)) {
+    invalidateBoard(p)
+    updateProgress()
+  }
   persist()
   if (element.type === 'range') element.nextElementSibling.querySelector('.range-value').textContent = value
   if (path.startsWith('conditions.')) {
@@ -555,7 +641,8 @@ function updateBound(element) {
     document.querySelector('#lab-results').innerHTML = labResults()
   }
   if (['review.decisionReason', 'review.needsTest'].includes(path)) {
-    document.querySelector('#presentation-outline').innerHTML = presentationNotes()
+    const outline = document.querySelector('#presentation-outline')
+    if (outline) outline.innerHTML = presentationNotes()
   }
   if (path === 'studio.replacementSlot') {
     p.studio.selectedWorkId = ''
@@ -565,6 +652,50 @@ function updateBound(element) {
   if (['studio.selectedLook', 'studio.mainColor', 'studio.accentColor'].includes(path)) {
     updateOutfits()
   }
+}
+
+function updateMultiBound(element) {
+  const path = element.dataset.multiPath
+  if (!path || !editable() || submitting) return
+  const keys = path.split('.')
+  const key = keys.pop()
+  const parent = pick(current(), keys.join('.'))
+  const group = element.closest('fieldset')
+  const checked = [...group.querySelectorAll('[data-multi-path]:checked')]
+  const maximum = Number(group.dataset.choiceLimit)
+  if (maximum && checked.length > maximum) {
+    element.checked = false
+    message(`최대 ${maximum}개까지 선택할 수 있습니다.`)
+    return
+  }
+  const none = checked.find(input => input.value === '변화 없음')
+  if (none && checked.length > 1) {
+    for (const input of checked) {
+      if (element === none ? input !== none : input === none) input.checked = false
+    }
+  }
+  const other = group.querySelector('[data-choice-other]')
+  if (other) other.value = ''
+  const value = checked.filter(input => input.checked).map(input => input.value).join(' · ')
+  if (parent[key] === value) return
+  parent[key] = value
+  if (keys[0] !== 'lab') {
+    invalidateBoard(current())
+    updateProgress()
+  }
+  persist()
+}
+
+function updateOtherBound(element) {
+  const path = element.dataset.choiceOther
+  if (!path || !editable() || submitting) return
+  const [section, key] = path.split('.')
+  const project = current()
+  for (const input of element.closest('fieldset').querySelectorAll('[data-multi-path]')) input.checked = false
+  project[section][key] = element.value
+  invalidateBoard(project)
+  updateProgress()
+  persist()
 }
 
 function updateOutfits() {
@@ -651,9 +782,36 @@ const actions = {
     guide?.focus({ preventScroll: true })
     guide?.scrollIntoView()
   },
+  'select-scenario': (p, id) => {
+    const next = scenarioById(id)
+    const previous = scenarioForProject(p)
+    if (next.id === previous.id) return message('현재 선택한 의뢰 시나리오입니다.')
+    const hasDownstreamWork = p.recommendationGenerated || p.completedSteps.some(step => ['recommendation', 'lab', 'studio', 'review', 'board'].includes(step))
+    if (hasDownstreamWork && !window.confirm(`시나리오를 “${next.korean}”로 변경할까요?\n\n기존 답안·실험 이력·이미지는 삭제하지 않습니다. 다만 추천 이후 단계의 완료 표시가 해제되고, 새 조건으로 추천과 A/B 실험을 다시 확인해야 합니다.`)) return
+    p.conditions = scenarioConditions(next.id)
+    p.recommendedConditions = null
+    p.recommendationGenerated = false
+    const reset = defaultLabConditions(p.conditions)
+    p.lab.a = reset.a
+    p.lab.b = reset.b
+    p.lab.unlocked = false
+    p.completedSteps = p.completedSteps.filter(step => !['recommendation', 'lab', 'studio', 'review', 'board'].includes(step))
+    if (persist(true)) {
+      render()
+      content.querySelector(`[data-action="select-scenario:${next.id}"]`)?.focus()
+      message(`${next.korean} 의뢰를 적용했습니다. 기존 학습 기록은 보존되며 추천부터 다시 확인합니다.`)
+    }
+  },
   'save-brief': p => {
     if (!p.learner.code.trim() && !p.learner.alias.trim()) return message('코드 또는 별명을 입력해 주세요.')
     if (requireFields(p, Object.keys(briefFields).map(key => `brief.${key}`), [])) complete('brief', '의뢰 분석을 저장했습니다.')
+  },
+  'save-recommendation-response': p => {
+    if (requireFields(p, ['review.decision', 'review.consideredCondition', 'review.modifiedDetail', 'review.decisionReason'],
+      ['추천 결과에 대한 동의 정도를 선택하세요.', '유지하고 싶은 요소를 선택하세요.', '변경하고 싶은 요소를 선택하세요.', '판단 이유를 한 줄로 작성하세요.'])) {
+      persist(true)
+      message('추천 결과에 대한 판단을 저장했습니다.')
+    }
   },
   'save-first-fit': p => {
     if (!requireFields(p, Object.keys(firstDesignFields).map(key => `firstFit.${key}`), [])) return
@@ -681,9 +839,14 @@ const actions = {
   },
   generate: p => {
     if (!canRecommend()) return
+    const changed = !p.recommendationGenerated || Object.keys(p.conditions)
+      .some(key => p.conditions[key] !== p.recommendedConditions?.[key])
     p.recommendationGenerated = true
     p.recommendedConditions = { ...p.conditions }
-    invalidateBoard(p)
+    if (changed) {
+      Object.assign(p.lab, defaultLabConditions(p.conditions), { unlocked: false })
+      p.completedSteps = p.completedSteps.filter(step => !['lab', 'studio', 'review', 'board'].includes(step))
+    }
     complete('recommendation', '세 가지 코디를 생성했습니다.')
     render()
     content.querySelector('.look-grid')?.scrollIntoView({ block: 'start' })
@@ -694,9 +857,9 @@ const actions = {
     if (persist()) location.hash = 'studio'
   },
   'reset-lab': p => {
-    const { a, b } = defaultLabConditions()
-    p.lab.a.walkMinutes = a.walkMinutes
-    p.lab.b.walkMinutes = b.walkMinutes
+    const { a, b } = defaultLabConditions(p.conditions)
+    p.lab.a = a
+    p.lab.b = b
     p.lab.unlocked = false
     if (persist()) {
       render()
@@ -722,7 +885,7 @@ const actions = {
     const previousHistory = [...p.lab.history]
     p.lab.history.unshift(entry)
     if (managed) p.lab.history.length = Math.min(p.lab.history.length, 30)
-    const controlled = isControlledExperiment(entry.comparison)
+    const controlled = isControlledExperiment(entry.comparison) && matchesLabScenario(p, entry)
     const previousSteps = p.completedSteps
     if (controlled) invalidateBoard(p)
     const saved = controlled ? complete('lab', '통제 실험의 조건, 추천 근거와 학생 기록을 저장했습니다.') : persist(true)
@@ -770,12 +933,23 @@ const actions = {
   },
   'save-studio': p => {
     if (!Object.keys(p.studio.replacements).length) return message('자작 작품을 한 점 이상 배치하세요.')
-    if (requireFields(p, Object.keys(studioFields).map(key => `studio.${key}`), [])) complete('studio', '재설계 기록을 저장했습니다.')
+    if (!requireFields(p, Object.keys(studioFields).map(key => `studio.${key}`), [])) return
+    if (!p.studio.imageId) {
+      message('수정 후 도식 이미지를 첨부하세요.')
+      content.querySelector('#redesign-image')?.focus()
+      return
+    }
+    complete('studio', '재설계 기록을 저장했습니다.')
   },
   'save-review': p => {
-    if (requireFields(p, ['review.decision', 'review.decisionReason', 'review.finalReflection'], ['수용, 수정, 보류 중 하나를 선택하세요.', '선택한 이유를 작성하세요.', '최종 디자인 성찰을 작성하세요.'])) {
-      complete('review', '추천 판단, 피드백 및 성찰을 저장했습니다.')
+    const required = {
+      decision: '수용, 수정, 보류 중 하나를 선택하세요.',
+      decisionReason: '선택한 이유를 작성하세요.',
+      ...Object.fromEntries(Object.entries(peerFields).map(([key, name]) => [key, '동료 피드백의 ' + name + ' 항목을 확인하세요.'])),
+      finalReflection: '최종 디자인 성찰을 작성하세요.',
     }
+    if (requireFields(p, Object.keys(required).map(key => 'review.' + key), Object.values(required)))
+      complete('review', '추천 판단, 피드백 및 성찰을 저장했습니다.')
   },
   'save-board': p => {
     const ready = finalBoardGaps(p).length === 0
@@ -840,7 +1014,7 @@ const actions = {
       className: detail.profile.className || detail.profile.classId, projectTitle: detail.project.projectTitle,
       submissionVersion: detail.project.submissionVersion, submittedAt: detail.project.submittedAt,
       status: detail.project.status, assessment: detail.assessment?.published === true ? detail.assessment : null,
-      feedback: detail.feedback, recommendations: detail.stageData?.recommendation?.recommendations,
+      feedback: detail.feedback, recommendations: editable() ? undefined : detail.stageData?.recommendation?.recommendations,
     } : {
       projectId: current().id, studentCode: current().learner.code, alias: current().learner.alias,
       projectTitle: '오늘의 핏, 내가 고쳐 입는 의복', status: current().completedSteps.includes('board') ? 'in_progress' : 'not_started',
@@ -893,9 +1067,13 @@ content.addEventListener('click', event => {
   void actions[action]?.(current(), value)
 })
 
-content.addEventListener('input', event => updateBound(event.target))
+content.addEventListener('input', event => {
+  updateBound(event.target)
+  updateOtherBound(event.target)
+})
 content.addEventListener('change', async event => {
   const target = event.target
+  updateMultiBound(target)
   updateBound(target)
   if (target.id === 'teacher-record') {
     if (!canReviewLocal()) return
