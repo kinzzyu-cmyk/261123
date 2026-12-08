@@ -125,6 +125,28 @@ try {
   const findText = text => page(text => document.querySelector('main')?.innerText.includes(text), text)
   const click = selector => page(selector => document.querySelector(selector).click(), selector)
   const action = name => click(`[data-action="${name}"]`)
+  async function tap(selector, fraction = 0.5) {
+    const target = await page((selector, fraction) => {
+      const element = document.querySelector(selector)
+      const rect = element.getBoundingClientRect()
+      const x = Math.round(rect.left + rect.width * fraction)
+      const y = Math.round(rect.top + rect.height / 2)
+      return { x, y, hit: element.contains(document.elementFromPoint(x, y)) }
+    }, selector, fraction)
+    assert.ok(target.hit, `${selector}의 ${fraction} 지점 ${target.x}, ${target.y}에서 터치할 수 있어야 합니다.`)
+    await call('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: target.x, y: target.y }] })
+    await call('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+  }
+  async function tapStep(route, fraction) {
+    await page(async () => {
+      if (getComputedStyle(document.querySelector('#steps')).position === 'static') {
+        window.scrollTo({ top: document.documentElement.scrollHeight, behavior: 'instant' })
+      }
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+    })
+    await tap(`#steps a[href="#${route}"]`, fraction)
+    await until(() => query(`main[data-route="${route}"]`), `하단 터치로 ${route} 이동`)
+  }
   const fill = (selector, value) => page((selector, value) => {
     const input = document.querySelector(selector)
     input.value = value
@@ -709,15 +731,98 @@ try {
   }
   await call('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true })
   await visit('brief')
-  assert.equal(await page(() => getComputedStyle(document.querySelector('#steps')).position), 'fixed')
+  assert.equal(await page(() => getComputedStyle(document.querySelector('#steps')).position), 'sticky')
   await page(() => document.querySelector('[data-path="brief.designProblem"]').focus())
   assert.equal(await page(() => getComputedStyle(document.querySelector('#steps')).position), 'static')
   await page(() => document.activeElement.blur())
-  assert.equal(await page(() => getComputedStyle(document.querySelector('#steps')).position), 'fixed')
+  assert.equal(await page(() => getComputedStyle(document.querySelector('#steps')).position), 'sticky')
   await click('#steps a[href="#first-fit"]')
   await until(() => query('main[data-route="first-fit"]'), '하단 다음 단계 이동')
   await click('#steps a[href="#brief"]')
   await until(() => query('main[data-route="brief"]'), '하단 이전 단계 이동')
+
+  await call('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 1 })
+  await page(() => {
+    // Match the collapsed iframe and its clipped hit area on Netlify Production.
+    const badge = document.createElement('iframe')
+    badge.id = 'nl-badge-frame'
+    badge.title = 'Powered by Netlify'
+    badge.style.cssText = 'position: fixed; right: 0; bottom: 0; width: 197px; height: 64px; border: 0; z-index: 2147483645; pointer-events: auto; clip-path: path("M 3 3 H 184 V 51 H 3 Z")'
+    badge.srcdoc = '<button type="button">Powered by Netlify</button>'
+    document.body.append(badge)
+  })
+  for (const width of [320, 360, 375, 390, 414, 768, 834, 1024]) {
+    await call('Emulation.setDeviceMetricsOverride', {
+      width, height: 844, deviceScaleFactor: 1, mobile: true,
+      screenOrientation: { type: 'portraitPrimary', angle: 0 },
+    })
+    await tapStep('first-fit')
+    await tapStep('brief')
+    const layout = await page(() => {
+      const badge = document.querySelector('#nl-badge-frame')
+      const rect = badge.getBoundingClientRect()
+      return {
+        width: innerWidth,
+        scrollWidth: document.documentElement.scrollWidth,
+        badgeTouchable: document.elementFromPoint(rect.left + 10, rect.top + 20) === badge,
+        buttonHeight: Math.min(...[...document.querySelectorAll('#steps a')].map(link => link.getBoundingClientRect().height)),
+      }
+    })
+    assert.equal(layout.width, width)
+    assert.ok(layout.scrollWidth <= width + 1, `${width}px · 가로 넘침`)
+    assert.ok(layout.badgeTouchable, `${width}px · 배지 자체 터치 영역`)
+    assert.ok(layout.buttonHeight >= 44, `${width}px · 버튼 터치 높이`)
+
+    if ([320, 390, 414].includes(width)) {
+      await tapStep('first-fit', 0.04)
+      await tapStep('brief')
+      await tapStep('first-fit', 0.96)
+      await tapStep('recommendation')
+      await tapStep('first-fit')
+      await tapStep('brief')
+
+      const designProblem = '[data-path="brief.designProblem"]'
+      const savedProblem = await get(designProblem)
+      await fill(designProblem, '')
+      await page(() => document.querySelector('[data-action="save-brief"]').scrollIntoView({ block: 'center', behavior: 'instant' }))
+      await tap('[data-action="save-brief"]')
+      await until(() => page(() => document.querySelector('#status').textContent.includes('저장 전에 표시된 항목을 작성하세요.')), '필수 입력 안내')
+      await fill(designProblem, savedProblem)
+      await page(() => document.querySelector('[data-path="brief.designProblem"]').focus())
+      assert.ok(await page(() => {
+        const field = document.activeElement.getBoundingClientRect()
+        const steps = document.querySelector('#steps')
+        return getComputedStyle(steps).position === 'static' && field.bottom <= steps.getBoundingClientRect().top
+      }), `${width}px · 입력 중 하단 이동 영역`)
+      await page(() => {
+        document.activeElement.blur()
+        window.scrollTo({ top: document.documentElement.scrollHeight, behavior: 'instant' })
+      })
+      assert.ok(await page(() => document.querySelector('[data-path="brief.designProblem"]').getBoundingClientRect().bottom
+        <= document.querySelector('#steps').getBoundingClientRect().top), `${width}px · 마지막 입력란까지 스크롤`)
+      await tap('[data-action="save-brief"]')
+      await until(() => page(() => document.querySelector('#status').textContent.includes('의뢰 분석을 저장했습니다.')), '필수 입력 작성 후 저장')
+      await tapStep('first-fit')
+      await tap('#menu')
+      await tap('nav a[href="#brief"]')
+      await until(() => query('main[data-route="brief"]'), '학습 메뉴와 하단 이동 함께 사용')
+
+      await call('Emulation.setDeviceMetricsOverride', {
+        width: 844, height: width, deviceScaleFactor: 1, mobile: true,
+        screenOrientation: { type: 'landscapePrimary', angle: 90 },
+      })
+      assert.ok(await page(() => matchMedia('(orientation: landscape)').matches))
+      await tapStep('first-fit')
+      await call('Emulation.setDeviceMetricsOverride', {
+        width, height: 844, deviceScaleFactor: 1, mobile: true,
+        screenOrientation: { type: 'portraitPrimary', angle: 0 },
+      })
+      await tapStep('brief')
+    }
+    console.log(`통과 · ${width}px 배지 표시 및 하단 좌표 터치`)
+  }
+  await page(() => document.querySelector('#nl-badge-frame').remove())
+  await call('Emulation.setTouchEmulationEnabled', { enabled: false })
   await call('Emulation.clearDeviceMetricsOverride')
   if (process.env.QA_SCREENSHOTS) for (const hash of ['home', 'brief', 'first-fit', 'recommendation', 'lab', 'studio', 'review', 'board']) {
     await visit(hash)
